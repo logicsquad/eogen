@@ -6,11 +6,15 @@ generates and check that every call exists. They are written from Wonder's
 API, and every overload of a method that a migration calls is here, so that
 the compiler picks among the same ones.
 
-Most have no bodies. Those that creating a table, setting its primary key
-and dropping it go through do in miniature what Wonder 7.4's do, so that
-`MigrationTest` can also run a migration, on `FakeDatabase`, a connection
-that keeps the tables and sequences that the statements make, and fails a
-transaction as PostgreSQL does. `EOSynchronizationFactory` has the statements
-of a plugin with none of its own, and `PostgresqlSynchronizationFactory`
-those of Wonder's PostgreSQL plugin. The constructors of `EOAdaptor` and
-`JDBCContext` are for the tests.
+Most have no bodies. Those that creating, renaming and dropping a table,
+and setting its primary key, go through do in miniature what Wonder 7.4's
+do, so that `MigrationTest` can also run a migration, on `FakeDatabase`, a
+connection that keeps the tables and sequences that the statements make,
+and the sequences that columns' defaults draw from, and fails a transaction
+as PostgreSQL does. `EOSynchronizationFactory` has the statements of a
+plugin with none of its own, and `PostgresqlSynchronizationFactory` those of
+Wonder's PostgreSQL plugin, which makes a sequence only for a key that is a
+number. So a column has a type, which the calls that make one give it, and
+`existingColumnNamed` gives `Types.OTHER`, as Wonder's does, and its
+attribute's class comes from its type, as in WebObjects 5.4.3. The
+constructors of `EOAdaptor` and `JDBCContext` are for the tests.

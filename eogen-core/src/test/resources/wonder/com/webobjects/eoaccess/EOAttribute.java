@@ -1,9 +1,19 @@
 package com.webobjects.eoaccess;
 
 public class EOAttribute {
+	public static final int AdaptorNumberType = 0;
+
+	public static final int AdaptorCharactersType = 1;
+
+	public static final int AdaptorBytesType = 2;
+
+	public static final int AdaptorDateType = 3;
+
 	private String _name;
 
 	private String _columnName;
+
+	private String _className;
 
 	public String name() {
 		return _name;
@@ -19,5 +29,30 @@ public class EOAttribute {
 
 	public void setColumnName(String columnName) {
 		_columnName = columnName;
+	}
+
+	public String className() {
+		return _className;
+	}
+
+	public void setClassName(String className) {
+		_className = className;
+	}
+
+	/**
+	 * Returns the kind of value that the attribute's class is, as WebObjects
+	 * 5.4.3 has it: bytes, unless it is a number, a string or a date.
+	 */
+	public int adaptorValueType() {
+		if ("java.lang.Number".equals(_className) || "java.math.BigDecimal".equals(_className)) {
+			return AdaptorNumberType;
+		}
+		if ("java.lang.String".equals(_className)) {
+			return AdaptorCharactersType;
+		}
+		if ("com.webobjects.foundation.NSTimestamp".equals(_className)) {
+			return AdaptorDateType;
+		}
+		return AdaptorBytesType;
 	}
 }

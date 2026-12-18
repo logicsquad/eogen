@@ -12,40 +12,66 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * A database that keeps only the names of its tables and sequences, for a
- * migration to run on, and that fails as PostgreSQL does: a statement that
- * creates what exists, or drops or alters what doesn't, fails, and then so
- * does every statement of the transaction, until it rolls back to a savepoint
- * set before the one that failed.
+ * A database that keeps only the names of its tables, sequences and named
+ * constraints, which share their names, and the sequence that each column's
+ * default draws from, for a migration to run on, and that fails as PostgreSQL
+ * does: a statement that creates what exists, or drops, alters or uses what
+ * doesn't, fails, and then so does every statement of the transaction, until
+ * it rolls back to a savepoint set before the one that failed. As on
+ * PostgreSQL, a table's rename leaves its sequence and its constraints' names
+ * as they are, and a sequence's drop, with {@code CASCADE}, takes the defaults
+ * that draw from it.
  * <p>
  * Or, {@link #endingTheTransactionWithEachStatement() if asked}, as H2 does:
  * each statement ends the transaction, whether or not it fails, so that none
  * fails for an earlier one, but a savepoint set before it is no longer valid.
  * </p>
  * <p>
- * It knows the statements that the stubs of Wonder's API run to create and
- * drop a table and its primary key support, and no others.
+ * It knows the statements that the stubs of Wonder's API run to create, rename
+ * and drop a table and its primary key support, and no others.
  * </p>
  */
 final class FakeDatabase {
 	/**
-	 * A savepoint, with the tables and sequences as they were at it.
+	 * The statement of PostgreSQL's plugin that sets a sequence to the largest
+	 * key: the sequence, the column and the table.
+	 */
+	private static final Pattern SETVAL = Pattern.compile("CREATE TEMP TABLE \\S+ AS SELECT SETVAL\\('([^']+)', \\(SELECT MAX\\(([^)]+)\\) FROM ([^)]+)\\)\\)", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * The statement of PostgreSQL's plugin that gives a key its default: the
+	 * column and the sequence.
+	 */
+	private static final Pattern SET_DEFAULT = Pattern.compile("ALTER TABLE \\S+ ALTER COLUMN (\\S+) SET DEFAULT nextval\\( '([^']+)' \\)", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * A savepoint, with the tables, sequences and defaults as they were at it.
 	 */
 	private static final class Saved implements Savepoint {
 		private final Set<String> tables;
 
 		private final Set<String> sequences;
 
+		private final Map<String, String> defaults;
+
+		private final Map<String, String> constraints;
+
 		private final int transaction;
 
-		Saved(Set<String> tables, Set<String> sequences, int transaction) {
-			this.tables = new TreeSet<>(tables);
-			this.sequences = new TreeSet<>(sequences);
-			this.transaction = transaction;
+		Saved(FakeDatabase database) {
+			this.tables = new TreeSet<>(database.tables);
+			this.sequences = new TreeSet<>(database.sequences);
+			this.defaults = new TreeMap<>(database.defaults);
+			this.constraints = new TreeMap<>(database.constraints);
+			this.transaction = database.transaction;
 		}
 
 		@Override
@@ -62,6 +88,17 @@ final class FakeDatabase {
 	private final Set<String> tables = new TreeSet<>();
 
 	private final Set<String> sequences = new TreeSet<>();
+
+	/**
+	 * The sequence that each column's default draws from, by
+	 * {@code table.column}.
+	 */
+	private final Map<String, String> defaults = new TreeMap<>();
+
+	/**
+	 * The table of each named constraint, by its name.
+	 */
+	private final Map<String, String> constraints = new TreeMap<>();
 
 	private final List<String> statements = new ArrayList<>();
 
@@ -93,6 +130,23 @@ final class FakeDatabase {
 	}
 
 	/**
+	 * Gives a table a named constraint, as if an earlier migration had.
+	 */
+	FakeDatabase constraint(String name, String table) {
+		constraints.put(name, table);
+		return this;
+	}
+
+	/**
+	 * Gives a column, as {@code table.column}, a default that draws from a
+	 * sequence, as if an earlier migration had.
+	 */
+	FakeDatabase nextval(String column, String sequence) {
+		defaults.put(column, sequence);
+		return this;
+	}
+
+	/**
 	 * Makes it fail as H2 does, and not as PostgreSQL does.
 	 */
 	FakeDatabase endingTheTransactionWithEachStatement() {
@@ -113,6 +167,21 @@ final class FakeDatabase {
 
 	Set<String> getSequences() {
 		return sequences;
+	}
+
+	/**
+	 * Returns the sequence that each column's default draws from, by
+	 * {@code table.column}.
+	 */
+	Map<String, String> getDefaults() {
+		return defaults;
+	}
+
+	/**
+	 * Returns the table of each named constraint, by its name.
+	 */
+	Map<String, String> getConstraints() {
+		return constraints;
 	}
 
 	/**
@@ -159,7 +228,7 @@ final class FakeDatabase {
 			if (aborted) {
 				throw aborted();
 			}
-			return new Saved(tables, sequences, transaction);
+			return new Saved(this);
 		case "rollback":
 			if (arguments == null) {
 				throw new UnsupportedOperationException(method.toString());
@@ -172,6 +241,10 @@ final class FakeDatabase {
 			tables.addAll(saved.tables);
 			sequences.clear();
 			sequences.addAll(saved.sequences);
+			defaults.clear();
+			defaults.putAll(saved.defaults);
+			constraints.clear();
+			constraints.putAll(saved.constraints);
 			aborted = false;
 			return null;
 		default:
@@ -191,19 +264,26 @@ final class FakeDatabase {
 			case "CREATE TABLE":
 				create(tables, name);
 				break;
+			case "CREATE TEMP":
+				setval(sql, words[3]);
+				break;
 			case "DROP TABLE":
 				drop(tables, name, "table");
+				defaults.keySet().removeIf(column -> column.startsWith(name + "."));
+				constraints.values().removeIf(name::equals);
 				break;
 			case "CREATE SEQUENCE":
 				create(sequences, name);
 				break;
 			case "DROP SEQUENCE":
+				if (!sql.toUpperCase(Locale.ROOT).endsWith(" CASCADE") && defaults.containsValue(name)) {
+					throw new SQLException("ERROR: cannot drop sequence " + name + " because other objects depend on it", "2BP01");
+				}
 				drop(sequences, name, "sequence");
+				defaults.values().removeIf(name::equals);
 				break;
 			case "ALTER TABLE":
-				if (!tables.contains(name)) {
-					throw new SQLException("ERROR: relation \"" + name + "\" does not exist", "42P01");
-				}
+				alter(sql, words, name);
 				break;
 			case "UPDATE _DBUPDATER":
 				break;
@@ -222,10 +302,72 @@ final class FakeDatabase {
 		return 0;
 	}
 
-	private static void create(Set<String> names, String name) throws SQLException {
-		if (!names.add(name)) {
+	/**
+	 * Runs the statement of PostgreSQL's plugin that sets a sequence to the
+	 * largest key, which it makes a temporary table of.
+	 */
+	private void setval(String sql, String temporaryTable) throws SQLException {
+		Matcher matcher = SETVAL.matcher(sql);
+		if (!matcher.matches()) {
+			throw new SQLException("ERROR: syntax error at or near \"TEMP\"", "42601");
+		}
+		exists(sequences, matcher.group(1));
+		exists(tables, matcher.group(3));
+		create(tables, temporaryTable);
+	}
+
+	/**
+	 * Runs a statement that alters a table: its rename, which takes the
+	 * defaults of its columns and its constraints with it, the default of a
+	 * column, a named constraint, or another change, such as an unnamed
+	 * primary key, that only needs the table.
+	 */
+	private void alter(String sql, String[] words, String name) throws SQLException {
+		exists(tables, name);
+		if (words.length == 6 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("TO")) {
+			String newName = words[5];
+			create(tables, newName);
+			tables.remove(name);
+			for (String column : new ArrayList<>(defaults.keySet())) {
+				if (column.startsWith(name + ".")) {
+					defaults.put(newName + column.substring(name.length()), defaults.remove(column));
+				}
+			}
+			constraints.replaceAll((constraint, table) -> table.equals(name) ? newName : table);
+			return;
+		}
+		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {
+			unused(words[5]);
+			constraints.put(words[5], name);
+			return;
+		}
+		Matcher matcher = SET_DEFAULT.matcher(sql);
+		if (matcher.matches()) {
+			exists(sequences, matcher.group(2));
+			defaults.put(name + "." + matcher.group(1), matcher.group(2));
+		}
+	}
+
+	/**
+	 * Fails if a table, a sequence or a named constraint has a name already,
+	 * as PostgreSQL does, whose constraints' indexes share their names with
+	 * tables and sequences.
+	 */
+	private void unused(String name) throws SQLException {
+		if (tables.contains(name) || sequences.contains(name) || constraints.containsKey(name)) {
 			throw new SQLException("ERROR: relation \"" + name + "\" already exists", "42P07");
 		}
+	}
+
+	private static void exists(Set<String> names, String name) throws SQLException {
+		if (!names.contains(name)) {
+			throw new SQLException("ERROR: relation \"" + name + "\" does not exist", "42P01");
+		}
+	}
+
+	private void create(Set<String> names, String name) throws SQLException {
+		unused(name);
+		names.add(name);
 	}
 
 	private static void drop(Set<String> names, String name, String kind) throws SQLException {

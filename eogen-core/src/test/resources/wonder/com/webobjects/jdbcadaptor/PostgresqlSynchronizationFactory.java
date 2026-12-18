@@ -1,26 +1,46 @@
 package com.webobjects.jdbcadaptor;
 
+import com.webobjects.eoaccess.EOAttribute;
 import com.webobjects.eoaccess.EOEntity;
 import com.webobjects.eoaccess.EOSQLExpression;
 import com.webobjects.eoaccess.EOSynchronizationFactory;
 import com.webobjects.foundation.NSArray;
+import com.webobjects.foundation.NSDictionary;
 import com.webobjects.foundation.NSMutableArray;
 
 /**
  * The primary key support of Wonder's PostgreSQL plugin, as of Wonder 7.4: a
  * sequence named after the table, which it makes only for a primary key of
- * one column, but drops whatever the primary key is, with no IF EXISTS.
+ * one column of numbers, and sets to the largest key, but drops whatever the
+ * primary key is, with no IF EXISTS. And its primary key constraint, named
+ * after the table, and its rename of a table, which leaves the sequence and
+ * the constraint's name as they are.
  */
 public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
+	@Override
+	public NSArray<EOSQLExpression> primaryKeyConstraintStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
+		EOEntity entity = entityGroup.objectAtIndex(0);
+		NSMutableArray<String> columns = new NSMutableArray<String>();
+		for (EOAttribute attribute : entity.primaryKeyAttributes()) {
+			columns.addObject(attribute.columnName());
+		}
+		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + entity.externalName() + " ADD CONSTRAINT " + entity.externalName() + "_pk PRIMARY KEY (" + String.join(", ", columns) + ")"));
+	}
+
 	@Override
 	public NSArray<EOSQLExpression> primaryKeySupportStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
 		NSMutableArray<EOSQLExpression> results = new NSMutableArray<EOSQLExpression>();
 		for (EOEntity entity : entityGroup) {
 			if (entity.primaryKeyAttributes().count() == 1) {
+				EOAttribute attribute = entity.primaryKeyAttributes().objectAtIndex(0);
+				if (attribute.adaptorValueType() != EOAttribute.AdaptorNumberType) {
+					continue;
+				}
 				String sequenceName = entity.primaryKeyRootName() + "_seq";
 				results.addObject(_expressionForString("CREATE SEQUENCE " + sequenceName));
-				results.addObject(_expressionForString("ALTER TABLE " + entity.externalName() + " ALTER COLUMN " + entity.primaryKeyAttributes().objectAtIndex(0).columnName() + " SET DEFAULT nextval( '"
-						+ sequenceName + "' )"));
+				results.addObject(_expressionForString("CREATE TEMP TABLE EOF_TMP_TABLE AS SELECT SETVAL('" + sequenceName + "', (SELECT MAX(" + attribute.columnName() + ") FROM " + entity.externalName() + "))"));
+				results.addObject(_expressionForString("DROP TABLE EOF_TMP_TABLE"));
+				results.addObject(_expressionForString("ALTER TABLE " + entity.externalName() + " ALTER COLUMN " + attribute.columnName() + " SET DEFAULT nextval( '" + sequenceName + "' )"));
 			}
 		}
 		return results;
@@ -36,5 +56,10 @@ public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 			results.addObject(_expressionForString("DROP SEQUENCE " + entity.primaryKeyRootName() + "_seq CASCADE"));
 		}
 		return results;
+	}
+
+	@Override
+	public NSArray<EOSQLExpression> statementsToRenameTableNamed(String tableName, String newName, NSDictionary<String, String> options) {
+		return new NSArray<EOSQLExpression>(_expressionForString("alter table " + tableName + " rename to " + newName));
 	}
 }

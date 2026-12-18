@@ -1,6 +1,7 @@
 package com.webobjects.eoaccess;
 
 import com.webobjects.foundation.NSArray;
+import com.webobjects.foundation.NSDictionary;
 import com.webobjects.foundation.NSMutableArray;
 
 /**
@@ -21,6 +22,10 @@ public class EOSynchronizationFactory {
 	public NSArray<EOSQLExpression> primaryKeyConstraintStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
 		EOEntity entity = entityGroup.objectAtIndex(0);
 		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + entity.externalName() + " ADD PRIMARY KEY (" + _columns(entity.primaryKeyAttributes()) + ")"));
+	}
+
+	public NSArray<EOSQLExpression> statementsToRenameTableNamed(String tableName, String newName, NSDictionary<String, String> options) {
+		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + tableName + " RENAME TO " + newName));
 	}
 
 	public NSArray<EOSQLExpression> primaryKeySupportStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
