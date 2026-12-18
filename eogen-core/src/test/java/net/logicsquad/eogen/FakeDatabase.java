@@ -27,8 +27,8 @@ import java.util.regex.Pattern;
  * doesn't, fails, and then so does every statement of the transaction, until
  * it rolls back to a savepoint set before the one that failed. As on
  * PostgreSQL, a table's rename leaves its sequence and its constraints' names
- * as they are, and a sequence's drop, with {@code CASCADE}, takes the defaults
- * that draw from it.
+ * as they are, until a constraint is renamed, and a sequence's drop, with
+ * {@code CASCADE}, takes the defaults that draw from it.
  * <p>
  * Or, {@link #endingTheTransactionWithEachStatement() if asked}, as H2 does:
  * each statement ends the transaction, whether or not it fails, so that none
@@ -36,7 +36,8 @@ import java.util.regex.Pattern;
  * </p>
  * <p>
  * It knows the statements that the stubs of Wonder's API run to create, rename
- * and drop a table and its primary key support, and no others.
+ * and drop a table and its primary key support, and the one that a migration
+ * runs to rename a constraint, and no others.
  * </p>
  */
 final class FakeDatabase {
@@ -318,9 +319,9 @@ final class FakeDatabase {
 
 	/**
 	 * Runs a statement that alters a table: its rename, which takes the
-	 * defaults of its columns and its constraints with it, the default of a
-	 * column, a named constraint, or another change, such as an unnamed
-	 * primary key, that only needs the table.
+	 * defaults of its columns and its constraints with it, the rename of one of
+	 * its constraints, the default of a column, a named constraint, or another
+	 * change, such as an unnamed primary key, that only needs the table.
 	 */
 	private void alter(String sql, String[] words, String name) throws SQLException {
 		exists(tables, name);
@@ -334,6 +335,14 @@ final class FakeDatabase {
 				}
 			}
 			constraints.replaceAll((constraint, table) -> table.equals(name) ? newName : table);
+			return;
+		}
+		if (words.length == 8 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("TO")) {
+			if (!name.equals(constraints.get(words[5]))) {
+				throw new SQLException("ERROR: constraint \"" + words[5] + "\" for table \"" + name + "\" does not exist", "42704");
+			}
+			unused(words[7]);
+			constraints.put(words[7], constraints.remove(words[5]));
 			return;
 		}
 		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {

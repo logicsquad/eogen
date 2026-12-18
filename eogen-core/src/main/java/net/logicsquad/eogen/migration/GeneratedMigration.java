@@ -272,8 +272,10 @@ public final class GeneratedMigration {
 	 * to end with, or empty. A migration that drops a table has
 	 * {@code dropPrimaryKeySupport}, which drops what the table's primary key
 	 * needed, such as its sequence on PostgreSQL, and one that renames a table
-	 * with a primary key has {@code movePrimaryKeySupport}, which moves it to
-	 * the table's new name. Either comes with the methods that it calls.
+	 * with a primary key has {@code renamePrimaryKeyConstraint}, which renames
+	 * the constraint where the database's plugin names it after the table, and
+	 * {@code movePrimaryKeySupport}, which moves the support to the table's new
+	 * name. Each comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */

@@ -50,10 +50,12 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * dropped table is followed by a call to
  * {@link #DROP_PRIMARY_KEY_SUPPORT a method} that drops it. Wonder's rename of
  * a table leaves it under the old name, by which the database's plugin no
- * longer finds it, so the rename of a table with a primary key is followed by
- * a call to {@link #MOVE_PRIMARY_KEY_SUPPORT another} that moves it to the
- * new name. The migration has the methods too, as {@link #getMethodLines()}
- * gives them.
+ * longer finds it, and its primary key constraint under a name that may come
+ * from the old one, so the rename of a table with a primary key is followed by
+ * a call to {@link #RENAME_PRIMARY_KEY_CONSTRAINT another} that renames the
+ * constraint, and one to {@link #MOVE_PRIMARY_KEY_SUPPORT a third} that moves
+ * the support to the new name. The migration has the methods too, as
+ * {@link #getMethodLines()} gives them.
  * </p>
  * <p>
  * A table or a column that the model keeps, though it no longer maps it, is
@@ -89,7 +91,14 @@ final class MigrationWriter {
 	static final String MOVE_PRIMARY_KEY_SUPPORT = "movePrimaryKeySupport";
 
 	/**
-	 * The classes that the methods use, either of them with
+	 * The name of the method, which a migration that renames a table with a
+	 * primary key has, that renames the table's primary key constraint where
+	 * the database's plugin names it after the table.
+	 */
+	static final String RENAME_PRIMARY_KEY_CONSTRAINT = "renamePrimaryKeyConstraint";
+
+	/**
+	 * The classes that the methods use, any of them with
 	 * {@link #PRIMARY_KEY_SUPPORT_HELPERS the methods that they call}.
 	 */
 	private static final List<String> PRIMARY_KEY_SUPPORT_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
@@ -153,11 +162,72 @@ final class MigrationWriter {
 			"\t}"));
 
 	/**
-	 * The methods that {@link #DROP_PRIMARY_KEY_SUPPORT_METHOD} and
+	 * The classes that {@link #RENAME_PRIMARY_KEY_CONSTRAINT_METHOD} uses, as
+	 * well as {@link #PRIMARY_KEY_SUPPORT_IMPORTS}.
+	 */
+	private static final List<String> RENAME_PRIMARY_KEY_CONSTRAINT_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.util.regex.Matcher", "java.util.regex.Pattern"));
+
+	/**
+	 * The method that renames a renamed table's primary key constraint, and the
+	 * one that it calls, indented for a class, each after an empty line.
+	 * PostgreSQL's plugin names the constraint after the table, as DB2's and
+	 * FrontBase's do, and on PostgreSQL the constraint's index shares its name
+	 * with tables and sequences, so that a table made later under the old name
+	 * couldn't have its own. Wonder has no call to rename a constraint, and a
+	 * plugin no statement, so the method writes the SQL itself, with the names
+	 * of the table and the constraint as the plugin writes them in the
+	 * statement that adds the constraint. Dropping the constraint and adding it
+	 * again would fail where a foreign key references it, or drop the foreign
+	 * key too. A plugin that doesn't name the constraint, as WebObjects' own
+	 * doesn't, leaves nothing to rename.
+	 */
+	private static final List<String> RENAME_PRIMARY_KEY_CONSTRAINT_METHOD = Collections.unmodifiableList(Arrays.asList(
+			"",
+			"\t/**",
+			"\t * Renames the primary key constraint of a renamed table, where the database's plugin names it after the",
+			"\t * table, as PostgreSQL's does, so that a table made later under the old name can have its own. Wonder",
+			"\t * has no call for it, so the SQL is ALTER TABLE's RENAME CONSTRAINT, with the names that the plugin",
+			"\t * writes. A database whose constraint has the new name already, or that has no such statement, stays",
+			"\t * as it is.",
+			"\t */",
+			"\tprivate static void " + RENAME_PRIMARY_KEY_CONSTRAINT + "(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, String... primaryKey) throws SQLException {",
+			"\t\tNSMutableArray<ERXMigrationColumn> columns = new NSMutableArray<ERXMigrationColumn>();",
+			"\t\tfor (String column : primaryKey) {",
+			"\t\t\tcolumns.addObject(table.existingColumnNamed(column));",
+			"\t\t}",
+			"\t\tMatcher oldConstraint = primaryKeyConstraint(database, primaryKeyEntityGroup(table, oldName, columns));",
+			"\t\tMatcher newConstraint = primaryKeyConstraint(database, primaryKeyEntityGroup(table, table.name(), columns));",
+			"\t\tif (oldConstraint != null && newConstraint != null && !oldConstraint.group(2).equals(newConstraint.group(2))) {",
+			"\t\t\texecuteAllOrNone(database, new NSArray<EOSQLExpression>(database.synchronizationFactory()._expressionForString(\"ALTER TABLE \" + newConstraint.group(1)",
+			"\t\t\t\t\t+ \" RENAME CONSTRAINT \" + oldConstraint.group(2) + \" TO \" + newConstraint.group(2))));",
+			"\t\t}",
+			"\t}",
+			"",
+			"\t/**",
+			"\t * Returns the statement of the database's plugin that adds a table's primary key constraint, matched",
+			"\t * for the names of the table and of the constraint, or null if the plugin doesn't name the constraint.",
+			"\t */",
+			"\tprivate static Matcher primaryKeyConstraint(ERXMigrationDatabase database, NSArray<EOEntity> entityGroup) {",
+			"\t\tNSArray<EOSQLExpression> expressions = database.synchronizationFactory().primaryKeyConstraintStatementsForEntityGroup(entityGroup);",
+			"\t\tif (expressions != null) {",
+			"\t\t\tfor (EOSQLExpression expression : expressions) {",
+			"\t\t\t\tMatcher matcher = Pattern.compile(\"ALTER\\\\s+TABLE\\\\s+(.+?)\\\\s+ADD\\\\s+CONSTRAINT\\\\s+(.+?)\\\\s+PRIMARY\\\\s+KEY\", Pattern.CASE_INSENSITIVE).matcher(expression.statement());",
+			"\t\t\t\tif (matcher.find()) {",
+			"\t\t\t\t\treturn matcher;",
+			"\t\t\t\t}",
+			"\t\t\t}",
+			"\t\t}",
+			"\t\treturn null;",
+			"\t}"));
+
+	/**
+	 * The methods that {@link #DROP_PRIMARY_KEY_SUPPORT_METHOD},
+	 * {@link #RENAME_PRIMARY_KEY_CONSTRAINT_METHOD} and
 	 * {@link #MOVE_PRIMARY_KEY_SUPPORT_METHOD} call, indented for a class, each
 	 * after an empty line. A statement of PostgreSQL's plugin that drops a
-	 * sequence fails if there is none, as for a primary key of two columns, and
-	 * a statement that fails there fails every one after it in the transaction,
+	 * sequence fails if there is none, as for a primary key of two columns, as
+	 * does the rename of a constraint that has the new name already, and a
+	 * statement that fails there fails every one after it in the transaction,
 	 * hence the savepoint. On a database whose statements of this kind end the
 	 * transaction, such as H2, the savepoint is gone once one has failed, and
 	 * rolling back to it fails too, which matters as little.
@@ -166,7 +236,7 @@ final class MigrationWriter {
 			"",
 			"\t/**",
 			"\t * Returns a table, under a name, with its primary key, as the entity group that the database's plugin",
-			"\t * gives the statements for primary key support for.",
+			"\t * gives the statements for its primary key for.",
 			"\t */",
 			"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {",
 			"\t\tEOEntity entity = table._blankEntity();",
@@ -180,9 +250,8 @@ final class MigrationWriter {
 			"\t}",
 			"",
 			"\t/**",
-			"\t * Runs statements of the database's plugin, if it has any, and undoes them if one fails, as when there",
-			"\t * is nothing to drop, so that it fails neither the migration nor, as on PostgreSQL, the rest of its",
-			"\t * transaction.",
+			"\t * Runs statements, if there are any, and undoes them if one fails, as when there is nothing to drop or",
+			"\t * rename, so that it fails neither the migration nor, as on PostgreSQL, the rest of its transaction.",
 			"\t */",
 			"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {",
 			"\t\tif (expressions == null || expressions.count() == 0 || !(database.adaptorChannel().adaptorContext() instanceof JDBCContext)) {",
@@ -304,6 +373,11 @@ final class MigrationWriter {
 	private boolean movesPrimaryKeySupport;
 
 	/**
+	 * Whether a call renames a renamed table's primary key constraint.
+	 */
+	private boolean renamesPrimaryKeyConstraint;
+
+	/**
 	 * The earlier version's tables that an entity renamed, and the names they
 	 * now have, by the old name without case.
 	 */
@@ -350,13 +424,17 @@ final class MigrationWriter {
 	/**
 	 * Returns the lines of the methods that the method's body calls, each
 	 * indented for a class, after an empty line, or empty: the one that drops a
-	 * dropped table's primary key support, the one that moves a renamed table's,
-	 * and those that they call.
+	 * dropped table's primary key support, the one that renames a renamed
+	 * table's primary key constraint, the one that moves its support, and those
+	 * that they call.
 	 */
 	List<String> getMethodLines() {
 		List<String> methods = new ArrayList<>();
 		if (dropsPrimaryKeySupport) {
 			methods.addAll(DROP_PRIMARY_KEY_SUPPORT_METHOD);
+		}
+		if (renamesPrimaryKeyConstraint) {
+			methods.addAll(RENAME_PRIMARY_KEY_CONSTRAINT_METHOD);
 		}
 		if (movesPrimaryKeySupport) {
 			methods.addAll(MOVE_PRIMARY_KEY_SUPPORT_METHOD);
@@ -375,6 +453,9 @@ final class MigrationWriter {
 		List<String> methods = new ArrayList<>();
 		if (dropsPrimaryKeySupport) {
 			methods.add(DROP_PRIMARY_KEY_SUPPORT);
+		}
+		if (renamesPrimaryKeyConstraint) {
+			methods.add(RENAME_PRIMARY_KEY_CONSTRAINT);
 		}
 		if (movesPrimaryKeySupport) {
 			methods.add(MOVE_PRIMARY_KEY_SUPPORT);
@@ -746,6 +827,7 @@ final class MigrationWriter {
 				change("Renames " + oldName + " to " + after.getName() + ".");
 				statement(variable + ".renameTo(" + literal(after.getName()) + ");");
 				if (!before.getPrimaryKey().isEmpty()) {
+					renamePrimaryKeyConstraint(variable, before);
 					movePrimaryKeySupport(variable, before);
 				}
 			}
@@ -939,10 +1021,17 @@ final class MigrationWriter {
 		}
 		if (!owned.isEmpty()) {
 			String renameTo = owned.size() == 1 ? owned.get(0) : "<new>";
-			// Wonder renames the table alone, and the database's plugin looks
-			// for the primary key support by the table's name.
-			String support = byName || hasSequence(table) ? " Rename its primary key support too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER SEQUENCE " + sequence(table.getName())
-					+ " RENAME TO " + sequence(renameTo) + ", which the column's default follows." : "";
+			// Wonder renames the table alone, but the database's plugin may
+			// name the primary key's constraint after the table, and look for
+			// its support by the table's name.
+			String support = "";
+			if (byName || !table.getPrimaryKey().isEmpty()) {
+				String constraint = "ALTER TABLE " + renameTo + " RENAME CONSTRAINT " + constraint(table.getName()) + " TO " + constraint(renameTo);
+				support = byName || hasSequence(table)
+						? " Rename its primary key constraint and support too, for which Wonder has no call: on PostgreSQL, with the SQL " + constraint + " and ALTER SEQUENCE "
+								+ sequence(table.getName()) + " RENAME TO " + sequence(renameTo) + ", which the column's default follows."
+						: " Rename its primary key constraint too, for which Wonder has no call: on PostgreSQL, with the SQL " + constraint + ".";
+			}
 			gap(table.getName(), "table " + table.getName(), (owned.size() == 1 ? "Is " + owned.get(0) + ", a new table, " : "Is one of " + String.join(", ", owned) + ", new tables, ") + table.getName() + " renamed?",
 					"Then rename it, with database.existingTableNamed(" + literal(table.getName()) + ").renameTo(" + literal(renameTo) + "), and change its columns, rather than drop it and create "
 							+ (owned.size() == 1 ? owned.get(0) : "the other") + "." + support + " Either way, delete this line.");
@@ -964,6 +1053,25 @@ final class MigrationWriter {
 			imports.addAll(PRIMARY_KEY_SUPPORT_IMPORTS);
 		}
 		lines.add("");
+	}
+
+	/**
+	 * Writes the rename of a renamed table's primary key constraint, by its
+	 * variable, right after the rename, while its primary key's columns have
+	 * the names they had, which a plugin may name the constraint after too.
+	 *
+	 * @param variable the table's variable
+	 * @param table the table, as the earlier version has it
+	 */
+	private void renamePrimaryKeyConstraint(String variable, Table table) {
+		StringBuilder call = new StringBuilder(RENAME_PRIMARY_KEY_CONSTRAINT).append("(database, ").append(variable).append(", ").append(literal(table.getName()));
+		for (String name : table.getPrimaryKey()) {
+			call.append(", ").append(literal(name));
+		}
+		statement(call.append(");").toString());
+		renamesPrimaryKeyConstraint = true;
+		imports.addAll(PRIMARY_KEY_SUPPORT_IMPORTS);
+		imports.addAll(RENAME_PRIMARY_KEY_CONSTRAINT_IMPORTS);
 	}
 
 	/**
@@ -1009,6 +1117,14 @@ final class MigrationWriter {
 	 */
 	private static String sequence(String table) {
 		return table + "_seq";
+	}
+
+	/**
+	 * Returns the name that PostgreSQL's plugin gives a table's primary key
+	 * constraint, which is the table's, without its schema, and {@code _pk}.
+	 */
+	private static String constraint(String table) {
+		return table.substring(table.lastIndexOf('.') + 1) + "_pk";
 	}
 
 	/**
