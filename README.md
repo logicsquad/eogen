@@ -644,23 +644,28 @@ the migration has a method, `dropPrimaryKeySupport`, which asks the
 database's plugin for the statements, as `setPrimaryKey` did for those
 that made it, and leaves a database with nothing to drop as it is. A
 renamed table takes its primary key's constraint and support, and its
-foreign keys' indexes, to its new name, which Wonder's own rename
-doesn't, though the plugin may name the constraint and the indexes after
-the table, and looks for the support by the table's name. Where the
-plugin names the constraint after the table, as PostgreSQL's does, the
-migration's `renamePrimaryKeyConstraint` renames it, with
+foreign keys' constraints and indexes, to its new name, which Wonder's
+own rename doesn't, though the plugin may name the constraints and the
+indexes after the table, and looks for the support by the table's name.
+Where the plugin names the constraint after the table, as PostgreSQL's
+does, the migration's `renamePrimaryKeyConstraint` renames it, with
 `ALTER TABLE`'s `RENAME CONSTRAINT`, for which neither Wonder nor the
 plugin has a statement, so that a table made later under the old name
 can have its own. Then `movePrimaryKeySupport` drops the support under
 the old name, and any under the new one, and makes it again with the
 plugin's statements, which on PostgreSQL start the new sequence after
-the table's largest key. Where the plugin makes an index for a foreign
-key and names it after the table, as PostgreSQL's does,
-`renameForeignKeyIndex` renames the index of each foreign key that the
-table had, with `ALTER INDEX`'s `RENAME TO`, to the name that the plugin
-would give it now: after the table's new name, and a column's, if the
-column is renamed too. A table in a schema stays there: Wonder's rename
-gives the plugin the new name with its schema, which MySQL's takes, but
+the table's largest key. WebObjects names a foreign key's constraint
+after the table and the first column at each end, as PostgreSQL's plugin
+does, which also makes an index for the foreign key, named after the
+table and its columns, so `renameForeignKey` renames the constraint and
+the index of each foreign key that the table had, with
+`RENAME CONSTRAINT` and `ALTER INDEX`'s `RENAME TO`, to the names that
+the plugin would give them now. A renamed column at either end of a
+foreign key gets the same, so that a new column can have the old name
+and a foreign key of its own, on PostgreSQL, which needs a constraint's
+name to be unique on its table, and on H2, which needs it unique in its
+schema. A table in a schema stays there: Wonder's rename gives the
+plugin the new name with its schema, which MySQL's takes, but
 PostgreSQL's doesn't, so the migration's `renameTable` gives it the name
 without its schema once that fails. A table has the columns of every
 entity that maps it, so that a subentity's columns are in its parent's
@@ -693,7 +698,10 @@ with the code `migration-gap`. There is a gap for:
   Wonder has no call for, and how on PostgreSQL, whose plugin names the
   constraint and the indexes after the table, and looks for the sequence
   by the table's name, and whose rename takes a new name without its
-  schema;
+  schema. The gap for a column of a foreign key says to keep the foreign
+  key, where the model has the same from the new column, and to rename
+  its constraint and index, which PostgreSQL's plugin names after the
+  column, and how;
 * a column whose type changes, whose values may need converting. Where
   eogen has no call for a column, as for a class it doesn't know, or a
   string kept in a `jsonb` or `uuid` column, its type is its external

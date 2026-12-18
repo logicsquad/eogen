@@ -58,12 +58,14 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * from the old one, so the rename of a table with a primary key is followed by
  * a call to {@link #RENAME_PRIMARY_KEY_CONSTRAINT another} that renames the
  * constraint, and one to {@link #MOVE_PRIMARY_KEY_SUPPORT a third} that moves
- * the support to the new name. The rename leaves the index that the plugin
- * may make for each of the table's foreign keys under a name from the old one
- * too, so it is followed by a call to {@link #RENAME_FOREIGN_KEY_INDEX a
- * fourth} for each foreign key that the table had, which renames the index.
- * The migration has the methods too, as {@link #getMethodLines()} gives them.
- * Each finds the table under its new name, with its schema.
+ * the support to the new name. The plugin may name the constraint and the
+ * index of each foreign key after the table and the columns at each end, and
+ * the rename of the table, or of one of those columns, leaves them under the
+ * old names too, so each foreign key that the table had, or whose column is
+ * renamed, gets a call to {@link #RENAME_FOREIGN_KEY a fourth} after the
+ * columns' renames, which renames the constraint and the index. The migration
+ * has the methods too, as {@link #getMethodLines()} gives them. Each finds the
+ * table under its new name, with its schema.
  * </p>
  * <p>
  * A table or a column that the model keeps, though it no longer maps it, is
@@ -107,10 +109,11 @@ final class MigrationWriter {
 
 	/**
 	 * The name of the method, which a migration that renames a table with a
-	 * foreign key has, that renames the index that the database's plugin made
-	 * for the foreign key, where it names the index after the table.
+	 * foreign key, or a column at either end of one, has, that renames the
+	 * foreign key's constraint and the index that the database's plugin made
+	 * for it, where it names them after the table and the columns.
 	 */
-	static final String RENAME_FOREIGN_KEY_INDEX = "renameForeignKeyIndex";
+	static final String RENAME_FOREIGN_KEY = "renameForeignKey";
 
 	/**
 	 * The name of the method, which a migration that renames a table in a
@@ -282,43 +285,53 @@ final class MigrationWriter {
 			"\t}"));
 
 	/**
-	 * The classes that {@link #RENAME_FOREIGN_KEY_INDEX_METHOD} uses, with
+	 * The classes that {@link #RENAME_FOREIGN_KEY_METHOD} uses, with
 	 * {@link #EXECUTE_ALL_OR_NONE_METHOD}, which it calls.
 	 */
-	private static final List<String> RENAME_FOREIGN_KEY_INDEX_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
+	private static final List<String> RENAME_FOREIGN_KEY_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
 			"java.util.regex.Matcher", "java.util.regex.Pattern", "com.webobjects.eoaccess.EORelationship", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray",
 			"com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities", "er.extensions.migration.ERXMigrationColumn", "er.extensions.migration.ERXMigrationTable"));
 
 	/**
-	 * The method that renames the index of a renamed table's foreign key, and
-	 * the one that it calls, indented for a class, each after an empty line.
-	 * PostgreSQL's plugin makes an index for each foreign key and names it after
-	 * the table and the foreign key's columns, as DB2's does, and on PostgreSQL
-	 * an index shares its name with tables and sequences, so that a table made
-	 * later under the old name couldn't have its own. Wonder has no call to
-	 * rename an index, and a plugin no statement, so the method writes the SQL
-	 * itself, with the names that the plugin writes in the statement that
-	 * makes the index, which it gives for a relationship that the method
-	 * builds as {@code addForeignKey} does. The new name is the one that the
-	 * plugin would give the index now, after the table's new name and the
-	 * columns' names in the model now, where a column is renamed too: so a
-	 * foreign key from a new column with a renamed column's old name can have
-	 * its own index.
+	 * The method that renames a foreign key's constraint and index, and the one
+	 * that it calls, indented for a class, each after an empty line. WebObjects
+	 * names a foreign key's constraint after the table and the first column at
+	 * each end, as PostgreSQL's plugin does, and PostgreSQL's plugin makes an
+	 * index for each foreign key and names it after the table and the foreign
+	 * key's columns, as DB2's does. On PostgreSQL a constraint's name needs to
+	 * be unique on its table, and on H2 in its schema, and an index shares its
+	 * name with tables and sequences, so that a table or a column made later
+	 * under an old name couldn't have a foreign key of its own. Wonder has no
+	 * call to rename either, and a plugin no statement, so the method writes
+	 * the SQL itself, with the names that the plugin writes in the statements
+	 * that add the foreign key, which it gives for a relationship that the
+	 * method builds as {@code addForeignKey} does. The new names are those that
+	 * the plugin would give them now, after the table's and the columns' names
+	 * in the model now.
 	 */
-	private static final List<String> RENAME_FOREIGN_KEY_INDEX_METHOD = Collections.unmodifiableList(Arrays.asList(
+	private static final List<String> RENAME_FOREIGN_KEY_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
 			"\t/**",
-			"\t * Renames the index that the database's plugin made for a foreign key of a renamed table, where it",
-			"\t * names the index after the table, as PostgreSQL's does, so that a table made later under the old name",
-			"\t * can have its own. Wonder has no call for it, so the SQL is ALTER INDEX's RENAME TO, with the names",
-			"\t * that the plugin writes: after the old name and the foreign key's columns as they were, and after the",
-			"\t * table's name and its columns now. A database whose index has the new name already, or that has no",
-			"\t * such index or statement, stays as it is.",
+			"\t * Renames the constraint and the index that the database's plugin named for a foreign key after its",
+			"\t * table and columns, as PostgreSQL's does, once one of them is renamed, so that a table or a column made",
+			"\t * later under an old name can have a foreign key of its own. Wonder has no call for it, so the SQL is",
+			"\t * ALTER TABLE's RENAME CONSTRAINT and ALTER INDEX's RENAME TO, with the names that the plugin writes:",
+			"\t * after the old names of the table and of the columns at each end, and after their names now. A",
+			"\t * database whose constraint or index has the new name already, or that has no such constraint, index",
+			"\t * or statement, keeps it as it is.",
 			"\t */",
-			"\tprivate static void " + RENAME_FOREIGN_KEY_INDEX + "(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, String[] oldColumns, String[] columns,",
-			"\t\t\tString destinationTable, String... destinationColumns) throws SQLException {",
-			"\t\tMatcher oldIndex = foreignKeyIndex(database, table, oldName, oldColumns, destinationTable, destinationColumns);",
-			"\t\tMatcher newIndex = foreignKeyIndex(database, table, table.name(), columns, destinationTable, destinationColumns);",
+			"\tprivate static void " + RENAME_FOREIGN_KEY + "(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, String[] oldColumns, String[] columns,",
+			"\t\t\tString destinationTable, String[] oldDestinationColumns, String... destinationColumns) throws SQLException {",
+			"\t\tString constraint = \"ALTER\\\\s+TABLE\\\\s+(\\\\S+)\\\\s+ADD\\\\s+CONSTRAINT\\\\s+(\\\\S+)\\\\s+FOREIGN\\\\s+KEY\";",
+			"\t\tMatcher oldConstraint = foreignKeyStatement(database, table, oldName, oldColumns, destinationTable, oldDestinationColumns, constraint);",
+			"\t\tMatcher newConstraint = foreignKeyStatement(database, table, table.name(), columns, destinationTable, destinationColumns, constraint);",
+			"\t\tif (oldConstraint != null && newConstraint != null && !oldConstraint.group(2).equals(newConstraint.group(2))) {",
+			"\t\t\texecuteAllOrNone(database, new NSArray<EOSQLExpression>(database.synchronizationFactory()._expressionForString(\"ALTER TABLE \" + newConstraint.group(1)",
+			"\t\t\t\t\t+ \" RENAME CONSTRAINT \" + oldConstraint.group(2) + \" TO \" + newConstraint.group(2))));",
+			"\t\t}",
+			"\t\tString index = \"CREATE\\\\s+INDEX\\\\s+(\\\\S+)\\\\s+ON\\\\s+([^\\\\s(]+)\";",
+			"\t\tMatcher oldIndex = foreignKeyStatement(database, table, oldName, oldColumns, destinationTable, oldDestinationColumns, index);",
+			"\t\tMatcher newIndex = foreignKeyStatement(database, table, table.name(), columns, destinationTable, destinationColumns, index);",
 			"\t\tif (oldIndex != null && newIndex != null && !oldIndex.group(1).equals(newIndex.group(1))) {",
 			"\t\t\t// The index is in its table's schema, which the plugin names the table with.",
 			"\t\t\tString schema = newIndex.group(2).substring(0, newIndex.group(2).lastIndexOf('.') + 1);",
@@ -328,11 +341,11 @@ final class MigrationWriter {
 			"\t}",
 			"",
 			"\t/**",
-			"\t * Returns the statement of the database's plugin that makes the index of a table's foreign key, under a",
-			"\t * name, matched for the names of the index and of the table, or null if the plugin makes none.",
+			"\t * Returns the statement of the database's plugin, for a foreign key of a table under a name, that a",
+			"\t * pattern finds, matched, or null if it has none.",
 			"\t */",
-			"\tprivate static Matcher foreignKeyIndex(ERXMigrationDatabase database, ERXMigrationTable table, String name, String[] columns, String destinationTable,",
-			"\t\t\tString[] destinationColumns) {",
+			"\tprivate static Matcher foreignKeyStatement(ERXMigrationDatabase database, ERXMigrationTable table, String name, String[] columns, String destinationTable,",
+			"\t\t\tString[] destinationColumns, String pattern) {",
 			"\t\tERXMigrationColumn[] sourceColumns = new ERXMigrationColumn[columns.length];",
 			"\t\tfor (int i = 0; i < columns.length; i++) {",
 			"\t\t\tsourceColumns[i] = table.existingColumnNamed(columns[i]);",
@@ -347,7 +360,7 @@ final class MigrationWriter {
 			"\t\tNSArray<EOSQLExpression> expressions = database.synchronizationFactory().foreignKeyConstraintStatementsForRelationship(relationship);",
 			"\t\tif (expressions != null) {",
 			"\t\t\tfor (EOSQLExpression expression : expressions) {",
-			"\t\t\t\tMatcher matcher = Pattern.compile(\"CREATE\\\\s+INDEX\\\\s+(\\\\S+)\\\\s+ON\\\\s+([^\\\\s(]+)\", Pattern.CASE_INSENSITIVE).matcher(expression.statement());",
+			"\t\t\t\tMatcher matcher = Pattern.compile(pattern, Pattern.CASE_INSENSITIVE).matcher(expression.statement());",
 			"\t\t\t\tif (matcher.find()) {",
 			"\t\t\t\t\treturn matcher;",
 			"\t\t\t\t}",
@@ -526,9 +539,9 @@ final class MigrationWriter {
 	private boolean renamesPrimaryKeyConstraint;
 
 	/**
-	 * Whether a call renames the index of a renamed table's foreign key.
+	 * Whether a call renames the constraint and the index of a foreign key.
 	 */
-	private boolean renamesForeignKeyIndexes;
+	private boolean renamesForeignKeys;
 
 	/**
 	 * Whether a call renames a table in its schema.
@@ -584,8 +597,8 @@ final class MigrationWriter {
 	 * indented for a class, after an empty line, or empty: the one that renames
 	 * a table in its schema, the one that drops a dropped table's primary key
 	 * support, the one that renames a renamed table's primary key constraint,
-	 * the one that moves its support, the one that renames the indexes of its
-	 * foreign keys, and those that they call.
+	 * the one that moves its support, the one that renames a foreign key's
+	 * constraint and index, and those that they call.
 	 */
 	List<String> getMethodLines() {
 		List<String> methods = new ArrayList<>();
@@ -604,8 +617,8 @@ final class MigrationWriter {
 		if (dropsPrimaryKeySupport || renamesPrimaryKeyConstraint || movesPrimaryKeySupport) {
 			methods.addAll(PRIMARY_KEY_ENTITY_GROUP_METHOD);
 		}
-		if (renamesForeignKeyIndexes) {
-			methods.addAll(RENAME_FOREIGN_KEY_INDEX_METHOD);
+		if (renamesForeignKeys) {
+			methods.addAll(RENAME_FOREIGN_KEY_METHOD);
 		}
 		if (!methods.isEmpty()) {
 			methods.addAll(EXECUTE_ALL_OR_NONE_METHOD);
@@ -631,8 +644,8 @@ final class MigrationWriter {
 		if (movesPrimaryKeySupport) {
 			methods.add(MOVE_PRIMARY_KEY_SUPPORT);
 		}
-		if (renamesForeignKeyIndexes) {
-			methods.add(RENAME_FOREIGN_KEY_INDEX);
+		if (renamesForeignKeys) {
+			methods.add(RENAME_FOREIGN_KEY);
 		}
 		return methods;
 	}
@@ -905,6 +918,13 @@ final class MigrationWriter {
 				statement(variable + ".existingColumnNamed(" + literal(old) + ").renameTo(" + literal(rename.getValue()) + ");");
 			});
 		}
+		// The plugin may name a foreign key's constraint and index after its
+		// table and columns, which their renames leave as they were.
+		for (Map.Entry<ForeignKey, ForeignKey> foreignKey : renamedForeignKeys.entrySet()) {
+			if (renamed || renamesColumns(foreignKey.getKey(), foreignKey.getValue())) {
+				statements.add(() -> renameForeignKey(variable, oldName, foreignKey.getKey(), foreignKey.getValue()));
+			}
+		}
 		// A column that the earlier version kept, and that an attribute maps
 		// again, is there already.
 		List<Column> added = new ArrayList<>();
@@ -965,10 +985,28 @@ final class MigrationWriter {
 						names.add(candidate.getName());
 					}
 					String renameTo = names.size() == 1 ? names.get(0) : "<new>";
+					// The foreign keys from the column that a rename keeps, where
+					// the model has the same from a new column.
+					List<ForeignKey> staying = new ArrayList<>();
+					for (ForeignKey foreignKey : oldForeignKeys) {
+						if (Schema.keys(foreignKey.getSourceColumns()).contains(Schema.key(column.getName())) && !kept(key, foreignKey)) {
+							for (String name : names) {
+								if (after.getForeignKeys().contains(foreignKey.renamed(Collections.<String, String>emptyMap(), Collections.singletonMap(Schema.key(column.getName()), name),
+										Collections.<String, String>emptyMap()))) {
+									staying.add(foreignKey);
+									break;
+								}
+							}
+						}
+					}
+					String keep = staying.isEmpty() ? ""
+							: staying.size() == 1 ? ", and keep its foreign key, rather than drop it and add " + (names.size() == 1 ? "the one from " + names.get(0) : "another")
+									: ", and keep its foreign keys, rather than drop them and add " + (names.size() == 1 ? "those from " + names.get(0) : "others");
 					gap(after.getName(), "column " + column.getName(), (names.size() == 1 ? "Is " + names.get(0) + ", a new column in " + after.getName() + ", "
 							: "Is one of " + String.join(", ", names) + ", new columns in " + after.getName() + ", ") + column.getName() + " renamed?",
 							"Then rename it, with " + variable + ".existingColumnNamed(" + literal(column.getName()) + ").renameTo(" + literal(renameTo) + "), rather than delete it and add "
-									+ (names.size() == 1 ? names.get(0) : "the other") + ". Either way, delete this line.");
+									+ (names.size() == 1 ? names.get(0) : "the other") + keep + "." + renameForeignKeysByHand(after.getName(), column.getName(), renameTo, staying)
+									+ " Either way, delete this line.");
 				}
 				statement(variable + ".existingColumnNamed(" + literal(column.getName()) + ").delete();");
 			});
@@ -1006,9 +1044,6 @@ final class MigrationWriter {
 				if (!before.getPrimaryKey().isEmpty()) {
 					renamePrimaryKeyConstraint(variable, before);
 					movePrimaryKeySupport(variable, before);
-				}
-				for (Map.Entry<ForeignKey, ForeignKey> foreignKey : renamedForeignKeys.entrySet()) {
-					renameForeignKeyIndex(variable, oldName, foreignKey.getKey(), foreignKey.getValue());
 				}
 			}
 			for (Runnable statement : statements) {
@@ -1278,6 +1313,47 @@ final class MigrationWriter {
 	}
 
 	/**
+	 * Returns what a dropped column's rename by hand would also rename, which
+	 * Wonder renames the column without, as a sentence after a space, or
+	 * empty: PostgreSQL's plugin names the constraint of a foreign key after
+	 * the table and the first column at each end, and its index after the
+	 * table and the foreign key's columns. They are in the table's schema.
+	 *
+	 * @param table the table's name now
+	 * @param column the column
+	 * @param renameTo the name to rename it to
+	 * @param foreignKeys the foreign keys from the column that a rename keeps,
+	 *        with their tables and columns under the names they now have
+	 */
+	private static String renameForeignKeysByHand(String table, String column, String renameTo, List<ForeignKey> foreignKeys) {
+		String schema = schemaOf(table);
+		String inSchema = schema.isEmpty() ? "" : schema + ".";
+		List<String> statements = new ArrayList<>();
+		boolean constraints = false;
+		for (ForeignKey foreignKey : foreignKeys) {
+			List<String> columns = new ArrayList<>();
+			for (String source : foreignKey.getSourceColumns()) {
+				columns.add(Schema.key(source).equals(Schema.key(column)) ? renameTo : source);
+			}
+			String oldConstraint = foreignKeyConstraint(table, foreignKey.getSourceColumns(), foreignKey.getDestinationColumns());
+			String newConstraint = foreignKeyConstraint(table, columns, foreignKey.getDestinationColumns());
+			// Of a foreign key of more than one column, the others name the
+			// index, but not the constraint.
+			if (!oldConstraint.equals(newConstraint)) {
+				statements.add("ALTER TABLE " + table + " RENAME CONSTRAINT " + oldConstraint + " TO " + newConstraint);
+				constraints = true;
+			}
+			statements.add("ALTER INDEX " + inSchema + index(table, foreignKey.getSourceColumns()) + " RENAME TO " + index(table, columns));
+		}
+		if (statements.isEmpty()) {
+			return "";
+		}
+		String renames = foreignKeys.size() == 1 ? (constraints ? "the foreign key's constraint and index" : "the foreign key's index")
+				: (constraints ? "the foreign keys' constraints and indexes" : "the foreign keys' indexes");
+		return " Rename " + renames + " too, for which Wonder has no call: on PostgreSQL, with the SQL " + series(statements) + ".";
+	}
+
+	/**
 	 * Writes the rename of a table, by its variable: with Wonder's
 	 * {@code renameTo} for a table in no schema, with
 	 * {@link #RENAME_TABLE the migration's own method} for one that stays in
@@ -1412,11 +1488,12 @@ final class MigrationWriter {
 	}
 
 	/**
-	 * Writes the rename of the index that the database's plugin may have made
-	 * for a foreign key of a renamed table, by its variable, right after the
-	 * rename: from the name after the table's old name and the foreign key's
-	 * columns, as the earlier version has them, to the name after its new name
-	 * and its columns now, with its destination as it is now.
+	 * Writes the rename of the constraint and the index that the database's
+	 * plugin may have named for a foreign key of a table, by its variable, after
+	 * the renames of the table and its columns: from the names after the
+	 * table's old name and the columns at each end, as the earlier version has
+	 * them, to the names after the table's name and the columns now, with its
+	 * destination as it is now.
 	 *
 	 * @param variable the table's variable
 	 * @param oldName the table's old name
@@ -1424,15 +1501,28 @@ final class MigrationWriter {
 	 * @param renamed the foreign key, with its tables and columns under the
 	 *        names they now have
 	 */
-	private void renameForeignKeyIndex(String variable, String oldName, ForeignKey foreignKey, ForeignKey renamed) {
-		StringBuilder call = new StringBuilder(RENAME_FOREIGN_KEY_INDEX).append("(database, ").append(variable).append(", ").append(literal(oldName)).append(", ")
-				.append(strings(foreignKey.getSourceColumns())).append(", ").append(strings(renamed.getSourceColumns())).append(", ").append(literal(renamed.getDestinationTable()));
+	private void renameForeignKey(String variable, String oldName, ForeignKey foreignKey, ForeignKey renamed) {
+		StringBuilder call = new StringBuilder(RENAME_FOREIGN_KEY).append("(database, ").append(variable).append(", ").append(literal(oldName)).append(", ")
+				.append(strings(foreignKey.getSourceColumns())).append(", ").append(strings(renamed.getSourceColumns())).append(", ").append(literal(renamed.getDestinationTable()))
+				.append(", ").append(strings(foreignKey.getDestinationColumns()));
 		for (String column : renamed.getDestinationColumns()) {
 			call.append(", ").append(literal(column));
 		}
 		statement(call.append(");").toString());
-		renamesForeignKeyIndexes = true;
-		imports.addAll(RENAME_FOREIGN_KEY_INDEX_IMPORTS);
+		renamesForeignKeys = true;
+		imports.addAll(RENAME_FOREIGN_KEY_IMPORTS);
+	}
+
+	/**
+	 * Returns whether a foreign key's columns, at either end, are renamed.
+	 *
+	 * @param foreignKey the foreign key, as the earlier version has it
+	 * @param renamed the foreign key, with its tables and columns under the
+	 *        names they now have
+	 */
+	private static boolean renamesColumns(ForeignKey foreignKey, ForeignKey renamed) {
+		return !Schema.keys(foreignKey.getSourceColumns()).equals(Schema.keys(renamed.getSourceColumns()))
+				|| !Schema.keys(foreignKey.getDestinationColumns()).equals(Schema.keys(renamed.getDestinationColumns()));
 	}
 
 	/**
@@ -1474,6 +1564,17 @@ final class MigrationWriter {
 	 */
 	private static String constraint(String table) {
 		return table.substring(table.lastIndexOf('.') + 1) + "_pk";
+	}
+
+	/**
+	 * Returns the name that PostgreSQL's plugin gives the constraint of a
+	 * foreign key from a table's columns: the table's, without its schema, and
+	 * those of the first column at each end, which name the relationship that
+	 * {@code addForeignKey} builds, each followed by an underscore, and
+	 * {@code fk}.
+	 */
+	private static String foreignKeyConstraint(String table, List<String> sourceColumns, List<String> destinationColumns) {
+		return unqualified(table) + "_" + sourceColumns.get(0) + "_" + destinationColumns.get(0) + "_fk";
 	}
 
 	/**
