@@ -14,9 +14,11 @@ import com.webobjects.foundation.NSMutableArray;
  * sequence named after the table, which it makes only for a primary key of
  * one column of numbers, and sets to the largest key, but drops whatever the
  * primary key is, with no IF EXISTS. And its primary key constraint, named
- * after the table; the index that it makes for a foreign key, named after the
- * table and the foreign key's columns; and its rename of a table, which
- * leaves the sequence's, the constraint's and the index's names as they are.
+ * after the table; a foreign key's constraint, named after the table and the
+ * relationship in lower case, and the index that it makes for a foreign key,
+ * named after the table and the foreign key's columns, each without the
+ * table's schema; and its rename of a table, which leaves the sequence's and
+ * the constraints' and indexes' names as they are.
  */
 public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 	@Override
@@ -70,11 +72,16 @@ public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 		for (EOAttribute attribute : relationship.sourceAttributes()) {
 			columns.addObject(attribute.columnName());
 		}
-		for (EOSQLExpression expression : super.foreignKeyConstraintStatementsForRelationship(relationship)) {
-			results.addObject(expression);
-			results.addObject(_expressionForString("CREATE INDEX " + table.substring(table.lastIndexOf('.') + 1) + "_" + String.join("_", columns) + "_idx ON " + table + "( "
-					+ String.join(", ", columns) + " )"));
+		NSMutableArray<String> destinationColumns = new NSMutableArray<String>();
+		for (EOAttribute attribute : relationship.destinationAttributes()) {
+			destinationColumns.addObject(attribute.columnName());
 		}
+		// As PostgresqlExpression's prepareConstraintStatementForRelationship
+		// writes it.
+		String name = table.substring(table.lastIndexOf('.') + 1);
+		results.addObject(_expressionForString("ALTER TABLE " + table + " ADD CONSTRAINT " + name + "_" + relationship.name() + "_fk FOREIGN KEY (" + String.join(", ", columns)
+				+ ") REFERENCES " + relationship.destinationEntity().externalName() + " (" + String.join(", ", destinationColumns) + ") DEFERRABLE INITIALLY DEFERRED"));
+		results.addObject(_expressionForString("CREATE INDEX " + name + "_" + String.join("_", columns) + "_idx ON " + table + "( " + String.join(", ", columns) + " )"));
 		return results;
 	}
 

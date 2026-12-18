@@ -22,8 +22,9 @@ import java.util.regex.Pattern;
 /**
  * A database that keeps only the names of its tables, sequences, indexes and
  * named constraints with an index, as a primary key's has, which share their
- * names, the table of each index and constraint, and the sequence that each
- * column's default draws from, for a migration to run on, and that fails as
+ * names, the table of each index and constraint, the names of its foreign
+ * keys' constraints, each on its table, and the sequence that each column's
+ * default draws from, for a migration to run on, and that fails as
  * PostgreSQL does: a statement that creates what exists, or drops, alters or
  * uses what doesn't, fails, and then so does every statement of the
  * transaction, until it rolls back to a savepoint set before the one that
@@ -31,8 +32,8 @@ import java.util.regex.Pattern;
  * constraints' and its indexes' names as they are, until a constraint or an
  * index is renamed, a table's drop takes its indexes and constraints, and a
  * sequence's drop, with {@code CASCADE}, takes the defaults that draw from
- * it. A foreign key's constraint, whose name PostgreSQL needs to be unique
- * only on its table, needs only the tables.
+ * it. A foreign key's constraint has a name that needs to be unique only on
+ * its table, as on PostgreSQL, and goes with its table.
  * <p>
  * A name is in the schema that it is qualified with, and an index's and a
  * named constraint's are in their table's, as on PostgreSQL. A rename takes
@@ -90,6 +91,8 @@ final class FakeDatabase {
 
 		private final Map<String, String> indexes;
 
+		private final Set<String> foreignKeys;
+
 		private final int transaction;
 
 		Saved(FakeDatabase database) {
@@ -98,6 +101,7 @@ final class FakeDatabase {
 			this.defaults = new TreeMap<>(database.defaults);
 			this.constraints = new TreeMap<>(database.constraints);
 			this.indexes = new TreeMap<>(database.indexes);
+			this.foreignKeys = new TreeSet<>(database.foreignKeys);
 			this.transaction = database.transaction;
 		}
 
@@ -131,6 +135,11 @@ final class FakeDatabase {
 	 * The table of each index, by its name.
 	 */
 	private final Map<String, String> indexes = new TreeMap<>();
+
+	/**
+	 * The constraint of each foreign key, as its table, a space and its name.
+	 */
+	private final Set<String> foreignKeys = new TreeSet<>();
 
 	private final List<String> statements = new ArrayList<>();
 
@@ -176,6 +185,15 @@ final class FakeDatabase {
 	 */
 	FakeDatabase index(String name, String table) {
 		indexes.put(name, table);
+		return this;
+	}
+
+	/**
+	 * Gives a table a foreign key's constraint, as if an earlier migration
+	 * had.
+	 */
+	FakeDatabase foreignKey(String name, String table) {
+		foreignKeys.add(table + " " + name);
 		return this;
 	}
 
@@ -243,6 +261,14 @@ final class FakeDatabase {
 	}
 
 	/**
+	 * Returns the constraint of each foreign key, as its table, a space and
+	 * its name.
+	 */
+	Set<String> getForeignKeys() {
+		return foreignKeys;
+	}
+
+	/**
 	 * Returns the statements that ran, without those that failed, since the
 	 * last commit.
 	 */
@@ -305,6 +331,8 @@ final class FakeDatabase {
 			constraints.putAll(saved.constraints);
 			indexes.clear();
 			indexes.putAll(saved.indexes);
+			foreignKeys.clear();
+			foreignKeys.addAll(saved.foreignKeys);
 			aborted = false;
 			return null;
 		default:
@@ -332,6 +360,7 @@ final class FakeDatabase {
 				defaults.keySet().removeIf(column -> column.startsWith(name + "."));
 				constraints.values().removeIf(name::equals);
 				indexes.values().removeIf(name::equals);
+				foreignKeys.removeIf(foreignKey -> foreignKey.startsWith(name + " "));
 				break;
 			case "CREATE SEQUENCE":
 				create(sequences, name);
@@ -410,8 +439,9 @@ final class FakeDatabase {
 	 * Runs a statement that alters a table: its rename, which takes the
 	 * defaults of its columns, its constraints and its indexes with it, the
 	 * rename of one of its constraints, the default of a column, a foreign key,
-	 * another named constraint, or another change, such as an unnamed primary
-	 * key, that only needs the table.
+	 * which needs the table it references, another named constraint, or
+	 * another change, such as an unnamed primary key, that only needs the
+	 * table.
 	 */
 	private void alter(String sql, String[] words, String name) throws SQLException {
 		exists(tables, name);
@@ -426,9 +456,22 @@ final class FakeDatabase {
 			}
 			constraints.replaceAll((constraint, table) -> table.equals(name) ? newName : table);
 			indexes.replaceAll((index, table) -> table.equals(name) ? newName : table);
+			for (String foreignKey : new ArrayList<>(foreignKeys)) {
+				if (foreignKey.startsWith(name + " ")) {
+					foreignKeys.remove(foreignKey);
+					foreignKeys.add(newName + foreignKey.substring(name.length()));
+				}
+			}
 			return;
 		}
 		if (words.length == 8 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("TO")) {
+			if (foreignKeys.contains(name + " " + words[5])) {
+				String newForeignKey = name + " " + unqualified(words[7]);
+				foreignKeyUnused(newForeignKey);
+				foreignKeys.remove(name + " " + words[5]);
+				foreignKeys.add(newForeignKey);
+				return;
+			}
 			if (!name.equals(constraints.get(schema(name) + words[5]))) {
 				throw new SQLException("ERROR: constraint \"" + words[5] + "\" for table \"" + name + "\" does not exist", "42704");
 			}
@@ -443,6 +486,9 @@ final class FakeDatabase {
 				throw new SQLException("ERROR: syntax error at end of input", "42601");
 			}
 			exists(tables, references.group(1));
+			String foreignKey = name + " " + unqualified(words[5]);
+			foreignKeyUnused(foreignKey);
+			foreignKeys.add(foreignKey);
 			return;
 		}
 		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {
@@ -466,6 +512,17 @@ final class FakeDatabase {
 	private void unused(String name) throws SQLException {
 		if (tables.contains(name) || sequences.contains(name) || constraints.containsKey(name) || indexes.containsKey(name)) {
 			throw new SQLException("ERROR: relation \"" + name + "\" already exists", "42P07");
+		}
+	}
+
+	/**
+	 * Fails if a table has a foreign key's constraint of a name already, given
+	 * as the table, a space and the name, as PostgreSQL does.
+	 */
+	private void foreignKeyUnused(String foreignKey) throws SQLException {
+		if (foreignKeys.contains(foreignKey)) {
+			int space = foreignKey.indexOf(' ');
+			throw new SQLException("ERROR: constraint \"" + foreignKey.substring(space + 1) + "\" for relation \"" + foreignKey.substring(0, space) + "\" already exists", "42710");
 		}
 	}
 
