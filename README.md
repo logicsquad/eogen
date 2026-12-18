@@ -672,7 +672,13 @@ with the code `migration-gap`. There is a gap for:
   renames the table. The gap for a table says to rename its primary key
   support too, which Wonder has no call for, and how on PostgreSQL,
   whose plugin looks for the sequence by the table's name;
-* a column whose type changes, whose values may need converting;
+* a column whose type changes, whose values may need converting. Where
+  eogen has no call for a column, as for a class it doesn't know, or a
+  string kept in a `jsonb` or `uuid` column, its type is its external
+  type: a change of its attribute's class alone, such as from
+  `javax.json.JsonObject` to `jakarta.json.JsonObject`, changes nothing,
+  unless either version of the attribute has no external type, when the
+  class is all eogen has to go on;
 * a primary key that changes;
 * a foreign key or an index that goes, since Wonder has no call to drop
   one;

@@ -261,6 +261,50 @@ class MigrationTest {
 		assertCompilesButAtGaps(result);
 	}
 
+	/**
+	 * The external type says what a column with no call is, and the class only
+	 * how the application reads it, as when {@code javax.json} becomes
+	 * {@code jakarta.json}.
+	 */
+	@Test
+	void writesNothingWhenOnlyTheClassOfAColumnWithNoCallChanges() throws Exception {
+		addMetadata();
+		edit(ORDER, "valueClassName = \"javax.json.JsonObject\";", "valueClassName = \"jakarta.json.JsonObject\";");
+		MigrationResult check = fixture.generator().generateMigrations(options(), false);
+		assertThat(check.getFindings()).isEmpty();
+		assertThat(check.getMissing()).isEmpty();
+		assertThat(generate().getMigrations()).extracting(ModelMigration::getStatus).containsExactly(Status.UNCHANGED);
+		assertThat(fixture.resolve("src/main/java/com/example/shop/migrations/Shop1.java")).doesNotExist();
+	}
+
+	/**
+	 * Without an external type, the class is all that eogen has to go on.
+	 */
+	@Test
+	void leavesAGapWhenTheClassOfAColumnWithNoCallOrExternalTypeChanges() throws Exception {
+		String attribute = "        {allowsNull = Y; columnName = discount; name = discount; valueClassName = \"com.example.Money\"; }, \n";
+		edit(ORDER, ATTRIBUTES, ATTRIBUTES + attribute.replace("Money", "Price"));
+		editEarlier(ORDER, ATTRIBUTES, ATTRIBUTES + attribute);
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable orderTable = database.existingTableNamed(\"shop_order\");",
+				"// TODO eogen: discount in shop_order changes from a column for com.example.Money to a column for",
+				"// com.example.Price. Change it, converting its values if need be, then delete this line.",
+				"EOGEN_GAP;");
+		assertCompilesButAtGaps(result);
+	}
+
+	/**
+	 * Both classes make {@code newTimestampColumn}.
+	 */
+	@Test
+	void writesNothingWhenATimestampBecomesAnOffsetDateTime() throws Exception {
+		edit(ORDER, "prototypeName = dateTime; \n", "prototypeName = dateTime; \n            valueClassName = \"java.time.OffsetDateTime\"; \n");
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(result.getMigrations()).extracting(ModelMigration::getStatus).containsExactly(Status.UNCHANGED);
+	}
+
 	@Test
 	void createsANewTableWithItsForeignKeysAndIndexes() throws Exception {
 		addShipment(fixture.resolve("src/main/resources"));
@@ -1183,6 +1227,19 @@ class MigrationTest {
 		edit(ORDER, ATTRIBUTES, ATTRIBUTES + "        {allowsNull = Y; columnName = \"memo_id\"; name = memoID; prototypeName = id; }, \n");
 		edit(ORDER, "    relationships = (\n",
 				"    relationships = (\n        {destination = Note; isToMany = N; joinSemantic = EOInnerJoin; joins = ({destinationAttribute = id; sourceAttribute = memoID; }); name = memo; }, \n");
+	}
+
+	/**
+	 * Adds an attribute to Order, now and in the earlier version, whose
+	 * {@code JsonObject} goes to a {@code jsonb} column as a string, so that no
+	 * call makes its column.
+	 */
+	private void addMetadata() throws IOException {
+		String attribute = "        {adaptorValueConversionClassName = \"com.example.JsonConversion\"; adaptorValueConversionMethodName = jsonObjectToString; allowsNull = Y; "
+				+ "columnName = metadata; externalType = jsonb; factoryMethodArgumentType = EOFactoryMethodArgumentIsNSString; name = metadata; "
+				+ "valueClassName = \"javax.json.JsonObject\"; valueFactoryClassName = \"com.example.JsonConversion\"; valueFactoryMethodName = jsonObjectFromString; }, \n";
+		edit(ORDER, ATTRIBUTES, ATTRIBUTES + attribute);
+		editEarlier(ORDER, ATTRIBUTES, ATTRIBUTES + attribute);
 	}
 
 	/**
