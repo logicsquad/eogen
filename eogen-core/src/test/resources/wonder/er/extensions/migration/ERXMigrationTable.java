@@ -6,6 +6,8 @@ import java.sql.Types;
 
 import com.webobjects.eoaccess.EOAttribute;
 import com.webobjects.eoaccess.EOEntity;
+import com.webobjects.eoaccess.EOJoin;
+import com.webobjects.eoaccess.EORelationship;
 import com.webobjects.eoaccess.EOSQLExpression;
 import com.webobjects.eoaccess.EOSynchronizationFactory;
 import com.webobjects.foundation.NSArray;
@@ -374,21 +376,71 @@ public class ERXMigrationTable {
 	public void addIndex(boolean create, ERXMigrationIndex index) throws SQLException {
 	}
 
+	/**
+	 * Returns a relationship that joins columns, as Wonder's does for
+	 * {@code addForeignKey}: from an entity of the source columns' table to one
+	 * of the destination columns', whose primary key they are, named after the
+	 * first column of each.
+	 */
+	public EORelationship _newRelationship(ERXMigrationColumn[] sourceColumns, ERXMigrationColumn[] destinationColumns) {
+		if (sourceColumns.length != destinationColumns.length) {
+			throw new IllegalArgumentException("The number of source columns must match the number of destination columns.");
+		}
+		EOEntity sourceEntity = sourceColumns[0].table()._blankEntity();
+		EOEntity destinationEntity = destinationColumns[0].table()._blankEntity();
+		NSMutableArray<EOAttribute> sourceAttributes = new NSMutableArray<EOAttribute>();
+		NSMutableArray<EOAttribute> destinationAttributes = new NSMutableArray<EOAttribute>();
+		for (int i = 0; i < sourceColumns.length; i++) {
+			sourceAttributes.addObject(sourceColumns[i]._newAttribute(sourceEntity));
+			destinationAttributes.addObject(destinationColumns[i]._newAttribute(destinationEntity));
+		}
+		destinationEntity.setPrimaryKeyAttributes(destinationAttributes);
+		EORelationship relationship = new EORelationship();
+		relationship.setName(sourceAttributes.objectAtIndex(0).name() + "_" + destinationAttributes.objectAtIndex(0).name());
+		relationship.setEntity(sourceEntity);
+		for (int i = 0; i < sourceAttributes.count(); i++) {
+			relationship.addJoin(new EOJoin(sourceAttributes.objectAtIndex(i), destinationAttributes.objectAtIndex(i)));
+		}
+		return relationship;
+	}
+
+	public NSArray<EOSQLExpression> _addForeignKeyExpressions(ERXMigrationColumn[] sourceColumns, ERXMigrationColumn[] destinationColumns) {
+		NSArray<EOSQLExpression> expressions = _database.synchronizationFactory().foreignKeyConstraintStatementsForRelationship(_newRelationship(sourceColumns, destinationColumns));
+		ERXMigrationDatabase._ensureNotEmpty(expressions, "add foreign key", false);
+		return expressions;
+	}
+
 	public void addForeignKey(String sourceColumnName, String destinationTableName, String destinationColumnName) throws SQLException {
+		addForeignKey(existingColumnNamed(sourceColumnName), _database.existingColumnNamed(destinationTableName, destinationColumnName));
 	}
 
 	public void addForeignKey(String sourceColumnName, ERXMigrationColumn destinationColumn) throws SQLException {
+		addForeignKey(existingColumnNamed(sourceColumnName), destinationColumn);
 	}
 
 	public void addForeignKey(ERXMigrationColumn sourceColumn, ERXMigrationColumn destinationColumn) throws SQLException {
+		addForeignKey(!_new, sourceColumn, destinationColumn);
 	}
 
 	public void addForeignKey(ERXMigrationColumn[] sourceColumns, ERXMigrationColumn[] destinationColumns) throws SQLException {
+		addForeignKey(!_new, sourceColumns, destinationColumns);
 	}
 
 	public void addForeignKey(boolean create, ERXMigrationColumn sourceColumn, ERXMigrationColumn destinationColumn) throws SQLException {
+		addForeignKey(create, new ERXMigrationColumn[] { sourceColumn }, new ERXMigrationColumn[] { destinationColumn });
 	}
 
+	/**
+	 * Adds a foreign key to a table that exists, as Wonder's does. Wonder adds
+	 * one to a new table once it creates the table, but a migration's foreign
+	 * keys come once every table that they need exists, so this one doesn't.
+	 */
 	public void addForeignKey(boolean create, ERXMigrationColumn[] sourceColumns, ERXMigrationColumn[] destinationColumns) throws SQLException {
+		if (create) {
+			NSArray<EOSQLExpression> expressions = _addForeignKeyExpressions(sourceColumns, destinationColumns);
+			if (expressions != null) {
+				_execute(expressions);
+			}
+		}
 	}
 }

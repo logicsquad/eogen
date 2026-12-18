@@ -2,6 +2,7 @@ package com.webobjects.jdbcadaptor;
 
 import com.webobjects.eoaccess.EOAttribute;
 import com.webobjects.eoaccess.EOEntity;
+import com.webobjects.eoaccess.EORelationship;
 import com.webobjects.eoaccess.EOSQLExpression;
 import com.webobjects.eoaccess.EOSynchronizationFactory;
 import com.webobjects.foundation.NSArray;
@@ -13,8 +14,9 @@ import com.webobjects.foundation.NSMutableArray;
  * sequence named after the table, which it makes only for a primary key of
  * one column of numbers, and sets to the largest key, but drops whatever the
  * primary key is, with no IF EXISTS. And its primary key constraint, named
- * after the table, and its rename of a table, which leaves the sequence and
- * the constraint's name as they are.
+ * after the table; the index that it makes for a foreign key, named after the
+ * table and the foreign key's columns; and its rename of a table, which
+ * leaves the sequence's, the constraint's and the index's names as they are.
  */
 public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 	@Override
@@ -54,6 +56,22 @@ public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 		NSMutableArray<EOSQLExpression> results = new NSMutableArray<EOSQLExpression>();
 		for (EOEntity entity : entityGroup) {
 			results.addObject(_expressionForString("DROP SEQUENCE " + entity.primaryKeyRootName() + "_seq CASCADE"));
+		}
+		return results;
+	}
+
+	@Override
+	public NSArray<EOSQLExpression> foreignKeyConstraintStatementsForRelationship(EORelationship relationship) {
+		NSMutableArray<EOSQLExpression> results = new NSMutableArray<EOSQLExpression>();
+		String table = relationship.entity().externalName();
+		NSMutableArray<String> columns = new NSMutableArray<String>();
+		for (EOAttribute attribute : relationship.sourceAttributes()) {
+			columns.addObject(attribute.columnName());
+		}
+		for (EOSQLExpression expression : super.foreignKeyConstraintStatementsForRelationship(relationship)) {
+			results.addObject(expression);
+			results.addObject(_expressionForString("CREATE INDEX " + table.substring(table.lastIndexOf('.') + 1) + "_" + String.join("_", columns) + "_idx ON " + table + "( "
+					+ String.join(", ", columns) + " )"));
 		}
 		return results;
 	}

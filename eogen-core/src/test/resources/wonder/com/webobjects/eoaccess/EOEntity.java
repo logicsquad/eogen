@@ -42,6 +42,7 @@ public class EOEntity {
 
 	public void addAttribute(EOAttribute attribute) {
 		_attributes.addObject(attribute);
+		attribute._setEntity(this);
 	}
 
 	public NSArray<EOAttribute> primaryKeyAttributes() {

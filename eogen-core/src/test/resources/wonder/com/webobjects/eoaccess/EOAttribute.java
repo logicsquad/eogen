@@ -15,6 +15,8 @@ public class EOAttribute {
 
 	private String _className;
 
+	private EOEntity _entity;
+
 	public String name() {
 		return _name;
 	}
@@ -29,6 +31,18 @@ public class EOAttribute {
 
 	public void setColumnName(String columnName) {
 		_columnName = columnName;
+	}
+
+	public EOEntity entity() {
+		return _entity;
+	}
+
+	/**
+	 * Sets the entity that it is an attribute of, as the entity's
+	 * {@code addAttribute} does.
+	 */
+	void _setEntity(EOEntity entity) {
+		_entity = entity;
 	}
 
 	public String className() {

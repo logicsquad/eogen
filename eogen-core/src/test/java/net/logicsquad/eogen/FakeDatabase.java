@@ -20,15 +20,19 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A database that keeps only the names of its tables, sequences and named
- * constraints, which share their names, and the sequence that each column's
- * default draws from, for a migration to run on, and that fails as PostgreSQL
- * does: a statement that creates what exists, or drops, alters or uses what
- * doesn't, fails, and then so does every statement of the transaction, until
- * it rolls back to a savepoint set before the one that failed. As on
- * PostgreSQL, a table's rename leaves its sequence and its constraints' names
- * as they are, until a constraint is renamed, and a sequence's drop, with
- * {@code CASCADE}, takes the defaults that draw from it.
+ * A database that keeps only the names of its tables, sequences, indexes and
+ * named constraints with an index, as a primary key's has, which share their
+ * names, the table of each index and constraint, and the sequence that each
+ * column's default draws from, for a migration to run on, and that fails as
+ * PostgreSQL does: a statement that creates what exists, or drops, alters or
+ * uses what doesn't, fails, and then so does every statement of the
+ * transaction, until it rolls back to a savepoint set before the one that
+ * failed. As on PostgreSQL, a table's rename leaves its sequence's, its
+ * constraints' and its indexes' names as they are, until a constraint or an
+ * index is renamed, a table's drop takes its indexes and constraints, and a
+ * sequence's drop, with {@code CASCADE}, takes the defaults that draw from
+ * it. A foreign key's constraint, whose name PostgreSQL needs to be unique
+ * only on its table, needs only the tables.
  * <p>
  * Or, {@link #endingTheTransactionWithEachStatement() if asked}, as H2 does:
  * each statement ends the transaction, whether or not it fails, so that none
@@ -36,8 +40,9 @@ import java.util.regex.Pattern;
  * </p>
  * <p>
  * It knows the statements that the stubs of Wonder's API run to create, rename
- * and drop a table and its primary key support, and the one that a migration
- * runs to rename a constraint, and no others.
+ * and drop a table and its primary key support, and to add a foreign key, and
+ * those that a migration runs to rename a constraint and an index, and no
+ * others.
  * </p>
  */
 final class FakeDatabase {
@@ -54,6 +59,17 @@ final class FakeDatabase {
 	private static final Pattern SET_DEFAULT = Pattern.compile("ALTER TABLE \\S+ ALTER COLUMN (\\S+) SET DEFAULT nextval\\( '([^']+)' \\)", Pattern.CASE_INSENSITIVE);
 
 	/**
+	 * The statement of PostgreSQL's plugin that makes the index of a foreign
+	 * key: the index and the table.
+	 */
+	private static final Pattern CREATE_INDEX = Pattern.compile("CREATE INDEX (\\S+) ON ([^\\s(]+)\\s*\\(.*\\)", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * The table that a foreign key's constraint references.
+	 */
+	private static final Pattern REFERENCES = Pattern.compile("\\sREFERENCES\\s+(\\S+)", Pattern.CASE_INSENSITIVE);
+
+	/**
 	 * A savepoint, with the tables, sequences and defaults as they were at it.
 	 */
 	private static final class Saved implements Savepoint {
@@ -65,6 +81,8 @@ final class FakeDatabase {
 
 		private final Map<String, String> constraints;
 
+		private final Map<String, String> indexes;
+
 		private final int transaction;
 
 		Saved(FakeDatabase database) {
@@ -72,6 +90,7 @@ final class FakeDatabase {
 			this.sequences = new TreeSet<>(database.sequences);
 			this.defaults = new TreeMap<>(database.defaults);
 			this.constraints = new TreeMap<>(database.constraints);
+			this.indexes = new TreeMap<>(database.indexes);
 			this.transaction = database.transaction;
 		}
 
@@ -100,6 +119,11 @@ final class FakeDatabase {
 	 * The table of each named constraint, by its name.
 	 */
 	private final Map<String, String> constraints = new TreeMap<>();
+
+	/**
+	 * The table of each index, by its name.
+	 */
+	private final Map<String, String> indexes = new TreeMap<>();
 
 	private final List<String> statements = new ArrayList<>();
 
@@ -135,6 +159,14 @@ final class FakeDatabase {
 	 */
 	FakeDatabase constraint(String name, String table) {
 		constraints.put(name, table);
+		return this;
+	}
+
+	/**
+	 * Gives a table an index, as if an earlier migration had.
+	 */
+	FakeDatabase index(String name, String table) {
+		indexes.put(name, table);
 		return this;
 	}
 
@@ -183,6 +215,13 @@ final class FakeDatabase {
 	 */
 	Map<String, String> getConstraints() {
 		return constraints;
+	}
+
+	/**
+	 * Returns the table of each index, by its name.
+	 */
+	Map<String, String> getIndexes() {
+		return indexes;
 	}
 
 	/**
@@ -246,6 +285,8 @@ final class FakeDatabase {
 			defaults.putAll(saved.defaults);
 			constraints.clear();
 			constraints.putAll(saved.constraints);
+			indexes.clear();
+			indexes.putAll(saved.indexes);
 			aborted = false;
 			return null;
 		default:
@@ -272,6 +313,7 @@ final class FakeDatabase {
 				drop(tables, name, "table");
 				defaults.keySet().removeIf(column -> column.startsWith(name + "."));
 				constraints.values().removeIf(name::equals);
+				indexes.values().removeIf(name::equals);
 				break;
 			case "CREATE SEQUENCE":
 				create(sequences, name);
@@ -285,6 +327,19 @@ final class FakeDatabase {
 				break;
 			case "ALTER TABLE":
 				alter(sql, words, name);
+				break;
+			case "CREATE INDEX":
+				createIndex(sql);
+				break;
+			case "ALTER INDEX":
+				if (words.length != 6 || !words[3].equalsIgnoreCase("RENAME") || !words[4].equalsIgnoreCase("TO")) {
+					throw new SQLException("ERROR: syntax error at or near \"" + words[3] + "\"", "42601");
+				}
+				if (!indexes.containsKey(name)) {
+					throw new SQLException("ERROR: relation \"" + name + "\" does not exist", "42P01");
+				}
+				unused(words[5]);
+				indexes.put(words[5], indexes.remove(name));
 				break;
 			case "UPDATE _DBUPDATER":
 				break;
@@ -318,10 +373,25 @@ final class FakeDatabase {
 	}
 
 	/**
+	 * Runs the statement of PostgreSQL's plugin that makes the index of a
+	 * foreign key.
+	 */
+	private void createIndex(String sql) throws SQLException {
+		Matcher matcher = CREATE_INDEX.matcher(sql);
+		if (!matcher.matches()) {
+			throw new SQLException("ERROR: syntax error at or near \"INDEX\"", "42601");
+		}
+		exists(tables, matcher.group(2));
+		unused(matcher.group(1));
+		indexes.put(matcher.group(1), matcher.group(2));
+	}
+
+	/**
 	 * Runs a statement that alters a table: its rename, which takes the
-	 * defaults of its columns and its constraints with it, the rename of one of
-	 * its constraints, the default of a column, a named constraint, or another
-	 * change, such as an unnamed primary key, that only needs the table.
+	 * defaults of its columns, its constraints and its indexes with it, the
+	 * rename of one of its constraints, the default of a column, a foreign key,
+	 * another named constraint, or another change, such as an unnamed primary
+	 * key, that only needs the table.
 	 */
 	private void alter(String sql, String[] words, String name) throws SQLException {
 		exists(tables, name);
@@ -335,6 +405,7 @@ final class FakeDatabase {
 				}
 			}
 			constraints.replaceAll((constraint, table) -> table.equals(name) ? newName : table);
+			indexes.replaceAll((index, table) -> table.equals(name) ? newName : table);
 			return;
 		}
 		if (words.length == 8 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("TO")) {
@@ -343,6 +414,14 @@ final class FakeDatabase {
 			}
 			unused(words[7]);
 			constraints.put(words[7], constraints.remove(words[5]));
+			return;
+		}
+		if (words.length > 6 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("FOREIGN")) {
+			Matcher references = REFERENCES.matcher(sql);
+			if (!references.find()) {
+				throw new SQLException("ERROR: syntax error at end of input", "42601");
+			}
+			exists(tables, references.group(1));
 			return;
 		}
 		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {
@@ -358,12 +437,12 @@ final class FakeDatabase {
 	}
 
 	/**
-	 * Fails if a table, a sequence or a named constraint has a name already,
-	 * as PostgreSQL does, whose constraints' indexes share their names with
-	 * tables and sequences.
+	 * Fails if a table, a sequence, an index or a named constraint with an
+	 * index has a name already, as PostgreSQL does, whose indexes share their
+	 * names with tables and sequences.
 	 */
 	private void unused(String name) throws SQLException {
-		if (tables.contains(name) || sequences.contains(name) || constraints.containsKey(name)) {
+		if (tables.contains(name) || sequences.contains(name) || constraints.containsKey(name) || indexes.containsKey(name)) {
 			throw new SQLException("ERROR: relation \"" + name + "\" already exists", "42P07");
 		}
 	}

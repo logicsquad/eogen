@@ -7,7 +7,8 @@ import com.webobjects.foundation.NSMutableArray;
 /**
  * The statements of a database's plugin that has none of its own, as
  * WebObjects 5.4.3 has them: in particular, none for primary key support,
- * for which it returns null.
+ * for which it returns null, and a foreign key's constraint, named after the
+ * table and the relationship, with no index.
  */
 public class EOSynchronizationFactory {
 	public NSArray<EOSQLExpression> createTableStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
@@ -22,6 +23,12 @@ public class EOSynchronizationFactory {
 	public NSArray<EOSQLExpression> primaryKeyConstraintStatementsForEntityGroup(NSArray<EOEntity> entityGroup) {
 		EOEntity entity = entityGroup.objectAtIndex(0);
 		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + entity.externalName() + " ADD PRIMARY KEY (" + _columns(entity.primaryKeyAttributes()) + ")"));
+	}
+
+	public NSArray<EOSQLExpression> foreignKeyConstraintStatementsForRelationship(EORelationship relationship) {
+		EOEntity entity = relationship.entity();
+		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + entity.externalName() + " ADD CONSTRAINT " + entity.externalName() + "_" + relationship.name() + "_FK FOREIGN KEY ("
+				+ _columns(relationship.sourceAttributes()) + ") REFERENCES " + relationship.destinationEntity().externalName() + " (" + _columns(relationship.destinationAttributes()) + ")"));
 	}
 
 	public NSArray<EOSQLExpression> statementsToRenameTableNamed(String tableName, String newName, NSDictionary<String, String> options) {
