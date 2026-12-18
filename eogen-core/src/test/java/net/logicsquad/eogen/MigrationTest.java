@@ -481,8 +481,9 @@ class MigrationTest {
 
 	/**
 	 * Wonder renames the table alone, but PostgreSQL's plugin names the primary
-	 * key constraint after the table, and looks for the sequence by the
-	 * table's name, and makes another if it finds none.
+	 * key constraint, and the index of the foreign key, after the table, and
+	 * looks for the sequence by the table's name, and makes another if it
+	 * finds none.
 	 */
 	@Test
 	void asksWhetherATableDroppedWhileAnotherIsCreatedIsRenamed() throws Exception {
@@ -497,9 +498,10 @@ class MigrationTest {
 				"",
 				"// TODO eogen: Is consignment, a new table, shipment renamed? Then rename it, with",
 				"// database.existingTableNamed(\"shipment\").renameTo(\"consignment\"), and change its columns, rather",
-				"// than drop it and create consignment. Rename its primary key constraint and support too, for which",
-				"// Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT",
-				"// shipment_pk TO consignment_pk and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the",
+				"// than drop it and create consignment. Rename its primary key constraint and support, and its foreign",
+				"// key's index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment",
+				"// RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER INDEX shipment_order_id_idx RENAME TO",
+				"// consignment_order_id_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the",
 				"// column's default follows. Either way, delete this line.",
 				"EOGEN_GAP;",
 				"ERXMigrationTable shipmentTable = database.existingTableNamed(\"shipment\");",
@@ -520,6 +522,34 @@ class MigrationTest {
 		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint too, for which "
 				+ "Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT shipment_item_pk TO consignment_pk. Either way, delete this line.")
 				.doesNotContain("SEQUENCE", "support");
+	}
+	/**
+	 * The plugin names the indexes of a join table's foreign keys after the
+	 * table too.
+	 */
+	@Test
+	void asksWhetherAJoinTableIsRenamedWithTheIndexesOfItsForeignKeys() throws Exception {
+		addTagging(earlier, "Labelling", "labelling");
+		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint and its foreign keys' "
+				+ "indexes too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT labelling_pk TO consignment_pk, ALTER INDEX "
+				+ "labelling_product_id_idx RENAME TO consignment_product_id_idx and ALTER INDEX labelling_tag_id_idx RENAME TO consignment_tag_id_idx. Either way, delete this line.");
+	}
+
+	/**
+	 * Of a table that the earlier version only kept, eogen knows no more than
+	 * its name, so the gap names what PostgreSQL's plugin would have named
+	 * after the table, the indexes of its foreign keys among them, if it has
+	 * any.
+	 */
+	@Test
+	void asksWhetherAKeptTableIsRenamedWithWhatThePluginNamesAfterIt() throws Exception {
+		keep(earlier, "shipment");
+		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint and support, and the "
+				+ "index of each of its foreign keys, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT shipment_pk TO "
+				+ "consignment_pk, ALTER INDEX shipment_<columns>_idx RENAME TO consignment_<columns>_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the "
+				+ "column's default follows. Either way, delete this line.");
 	}
 
 	/**
@@ -761,7 +791,7 @@ class MigrationTest {
 				"ERXMigrationColumn column = table._newColumn((String) primaryKey[i], (Integer) primaryKey[i + 1], 0, 0, 0, false, null, null, false);",
 				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
 				"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
-				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n").doesNotContain(" dropPrimaryKeySupport(");
+				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n").doesNotContain(" dropPrimaryKeySupport(", "renameForeignKeyIndex(", "EORelationship");
 		assertCompilesButAtGaps(result);
 
 		FakeDatabase database = new FakeDatabase().table("tag").constraint("tag_pk", "tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
@@ -920,6 +950,129 @@ class MigrationTest {
 		assertThat(database.getConstraints()).containsExactly(entry("label_pk", "label"));
 		assertThat(database.getSequences()).containsExactly("label_seq");
 		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"));
+	}
+	/**
+	 * PostgreSQL's plugin makes an index for each foreign key of the join
+	 * table, named after the table, which Wonder's rename leaves under the old
+	 * name. The calls rename each to what the plugin would name it now.
+	 */
+	@Test
+	void renamesATableAndThenTheIndexesOfItsForeignKeys() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable productTagTable = database.existingTableNamed(\"product_tag\");",
+				"productTagTable.renameTo(\"product_label\");",
+				"renamePrimaryKeyConstraint(database, productTagTable, \"product_tag\", \"product_id\", \"tag_id\");",
+				"movePrimaryKeySupport(database, productTagTable, \"product_tag\", \"product_id\", Types.INTEGER, \"tag_id\", Types.INTEGER);",
+				"renameForeignKeyIndex(database, productTagTable, \"product_tag\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", \"id\");",
+				"renameForeignKeyIndex(database, productTagTable, \"product_tag\", new String[] { \"tag_id\" }, new String[] { \"tag_id\" }, \"tag\", \"id\");");
+		assertThat(created(result).getChanges()).containsExactly("Renames product_tag to product_label.");
+		String content = read(result);
+		assertThat(content).contains(
+				"\t}\n\n\t/**\n\t * Renames the index that the database's plugin made for a foreign key of a renamed table, where it\n",
+				"\tprivate static void renameForeignKeyIndex(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, String[] oldColumns, String[] columns,\n",
+				"\" RENAME TO \" + newIndex.group(1)",
+				"\tprivate static Matcher foreignKeyIndex(ERXMigrationDatabase database, ERXMigrationTable table, String name, String[] columns, String destinationTable,\n",
+				"import com.webobjects.eoaccess.EORelationship;\n");
+		for (String method : Arrays.asList(" renameForeignKeyIndex(ERXMigrationDatabase ", " foreignKeyIndex(ERXMigrationDatabase ", " primaryKeyEntityGroup(ERXMigrationTable ",
+				" executeAllOrNone(ERXMigrationDatabase ")) {
+			assertThat(content.split(Pattern.quote(method), -1)).as(method).hasSize(2);
+		}
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = productTags(new FakeDatabase());
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
+		assertThat(database.getConstraints()).containsExactly(entry("product_label_pk", "product_label"));
+		assertThat(database.getIndexes()).containsExactly(entry("product_label_product_id_idx", "product_label"), entry("product_label_tag_id_idx", "product_label"));
+	}
+
+	/**
+	 * A migration renames product_tag, and the next creates another table
+	 * under its old name, with foreign keys from the same columns. The indexes
+	 * that PostgreSQL's plugin made for the first table's foreign keys would
+	 * have the names of the new table's, but no longer do.
+	 */
+	@Test
+	void createsATableWithForeignKeysUnderTheOldNameOfARenamedOne() throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		ModelMigration rename = created(generate());
+		assertThat(rename.getClassName()).isEqualTo("com.example.shop.migrations.Shop1");
+		editEarlier("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		addTagging(resources, "Badge", "product_tag");
+		MigrationResult result = generate();
+		ModelMigration creation = created(result);
+		assertThat(creation.getClassName()).isEqualTo("com.example.shop.migrations.Shop2");
+		assertThat(creation.getChanges()).containsExactly("Creates product_tag.", "Adds a foreign key from product_tag(product_id) to product(id).",
+				"Adds a foreign key from product_tag(tag_id) to tag(id).");
+
+		FakeDatabase database = productTags(new FakeDatabase());
+		run(rename, database, POSTGRESQL);
+		run(creation, database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "product_tag", "tag");
+		assertThat(database.getConstraints()).containsExactly(entry("product_label_pk", "product_label"), entry("product_tag_pk", "product_tag"));
+		assertThat(database.getIndexes()).containsExactly(entry("product_label_product_id_idx", "product_label"), entry("product_label_tag_id_idx", "product_label"),
+				entry("product_tag_product_id_idx", "product_tag"), entry("product_tag_tag_id_idx", "product_tag"));
+	}
+
+	/**
+	 * One index was renamed by hand, and the other is gone, or the table was
+	 * made by hand without it: there is nothing of the old name to rename, and
+	 * the rest of the migration runs.
+	 */
+	@Test
+	void renamesATableWhoseIndexesHaveTheNewNamesAlreadyOrAreGone() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = new FakeDatabase().table("product").table("tag").table("product_tag").constraint("product_tag_pk", "product_tag")
+				.index("product_label_product_id_idx", "product_tag");
+		run(created(generate()), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
+		assertThat(database.getConstraints()).containsExactly(entry("product_label_pk", "product_label"));
+		assertThat(database.getIndexes()).containsExactly(entry("product_label_product_id_idx", "product_label"));
+	}
+
+	/**
+	 * WebObjects' own plugin makes no index for a foreign key, so the table is
+	 * renamed as it was: an index of the old name, made some other way, keeps
+	 * it.
+	 */
+	@Test
+	void renamesATableWhoseDatabaseMakesNoIndexForAForeignKey() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = productTags(new FakeDatabase());
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
+		assertThat(database.getIndexes()).containsExactly(entry("product_tag_product_id_idx", "product_label"), entry("product_tag_tag_id_idx", "product_label"));
+	}
+
+	/**
+	 * A column of a foreign key is renamed with its table. Its index gets the
+	 * name that the plugin would give it now, after the new names of both, so
+	 * that a foreign key from a new column of the old name can have its own.
+	 */
+	@Test
+	void renamesTheIndexOfAForeignKeyWhoseColumnIsRenamedWithItsTable() throws Exception {
+		edit("Shop.eomodeld/OrderLine.plist", "externalName = \"order_line\";", "externalName = \"line_item\";");
+		edit("Shop.eomodeld/OrderLine.plist", "columnName = \"product_id\";", "columnName = \"article_id\";");
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable orderLineTable = database.existingTableNamed(\"order_line\");",
+				"orderLineTable.renameTo(\"line_item\");",
+				"renamePrimaryKeyConstraint(database, orderLineTable, \"order_line\", \"id\");",
+				"movePrimaryKeySupport(database, orderLineTable, \"order_line\", \"id\", Types.INTEGER);",
+				"renameForeignKeyIndex(database, orderLineTable, \"order_line\", new String[] { \"order_id\" }, new String[] { \"order_id\" }, \"shop_order\", \"id\");",
+				"renameForeignKeyIndex(database, orderLineTable, \"order_line\", new String[] { \"product_id\" }, new String[] { \"article_id\" }, \"product\", \"id\");",
+				"orderLineTable.existingColumnNamed(\"product_id\").renameTo(\"article_id\");");
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = new FakeDatabase().table("shop_order").table("product").table("order_line").constraint("order_line_pk", "order_line").sequence("order_line_seq")
+				.nextval("order_line.id", "order_line_seq").index("order_line_order_id_idx", "order_line").index("order_line_product_id_idx", "order_line");
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getIndexes()).containsExactly(entry("line_item_article_id_idx", "line_item"), entry("line_item_order_id_idx", "line_item"));
 	}
 
 	@Test
@@ -1391,6 +1544,40 @@ class MigrationTest {
 				"    name = ShipmentItem; ",
 				"    primaryKeyAttributes = (itemID, shipmentID); ",
 				"}"));
+	}
+	/**
+	 * Adds an entity whose table joins products and tags, as ProductTag's
+	 * does, with a foreign key to each, to the Shop model in a folder.
+	 */
+	private static void addTagging(Path resources, String entity, String table) throws IOException {
+		Path model = resources.resolve("Shop.eomodeld");
+		replace(model.resolve("index.eomodeld"), "        {className = \"com.example.shop.Tag\"; name = Tag; }\n",
+				"        {className = EOGenericRecord; name = " + entity + "; }, \n        {className = \"com.example.shop.Tag\"; name = Tag; }\n");
+		Files.write(model.resolve(entity + ".plist"), Arrays.asList("{",
+				"    attributes = (",
+				"        {allowsNull = N; columnName = \"product_id\"; name = productID; prototypeName = id; }, ",
+				"        {allowsNull = N; columnName = \"tag_id\"; name = tagID; prototypeName = id; }",
+				"    ); ",
+				"    attributesUsedForLocking = (productID, tagID); ",
+				"    className = EOGenericRecord; ",
+				"    externalName = \"" + table + "\"; ",
+				"    name = " + entity + "; ",
+				"    primaryKeyAttributes = (productID, tagID); ",
+				"    relationships = (",
+				"        {destination = Product; isMandatory = Y; isToMany = N; joinSemantic = EOInnerJoin; joins = ({destinationAttribute = id; sourceAttribute = productID; }); name = product; }, ",
+				"        {destination = Tag; isMandatory = Y; isToMany = N; joinSemantic = EOInnerJoin; joins = ({destinationAttribute = id; sourceAttribute = tagID; }); name = tag; }",
+				"    ); ",
+				"}"));
+	}
+
+	/**
+	 * Gives a database the Shop model's product_tag, with its primary key
+	 * constraint and the indexes of its foreign keys, as PostgreSQL's plugin
+	 * names them, and the tables that they reference.
+	 */
+	private static FakeDatabase productTags(FakeDatabase database) {
+		return database.table("product").table("tag").table("product_tag").constraint("product_tag_pk", "product_tag").index("product_tag_product_id_idx", "product_tag")
+				.index("product_tag_tag_id_idx", "product_tag");
 	}
 
 	/**

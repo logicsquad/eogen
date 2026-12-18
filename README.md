@@ -643,18 +643,24 @@ behind, where it is in the way of a new table with the old one's name:
 the migration has a method, `dropPrimaryKeySupport`, which asks the
 database's plugin for the statements, as `setPrimaryKey` did for those
 that made it, and leaves a database with nothing to drop as it is. A
-renamed table takes its primary key's constraint and support to its new
-name, which Wonder's own rename doesn't, though the plugin may name the
-constraint after the table, and looks for the support by the table's
-name. Where the plugin names the constraint after the table, as
-PostgreSQL's does, the migration's `renamePrimaryKeyConstraint` renames
-it, with `ALTER TABLE`'s `RENAME CONSTRAINT`, for which neither Wonder
-nor the plugin has a statement, so that a table made later under the old
-name can have its own. Then `movePrimaryKeySupport` drops the support
-under the old name, and any under the new one, and makes it again with
-the plugin's statements, which on PostgreSQL start the new sequence
-after the table's largest key. A table has the columns of every entity
-that maps it, so that a subentity's columns are in its parent's table in
+renamed table takes its primary key's constraint and support, and its
+foreign keys' indexes, to its new name, which Wonder's own rename
+doesn't, though the plugin may name the constraint and the indexes after
+the table, and looks for the support by the table's name. Where the
+plugin names the constraint after the table, as PostgreSQL's does, the
+migration's `renamePrimaryKeyConstraint` renames it, with
+`ALTER TABLE`'s `RENAME CONSTRAINT`, for which neither Wonder nor the
+plugin has a statement, so that a table made later under the old name
+can have its own. Then `movePrimaryKeySupport` drops the support under
+the old name, and any under the new one, and makes it again with the
+plugin's statements, which on PostgreSQL start the new sequence after
+the table's largest key. Where the plugin makes an index for a foreign
+key and names it after the table, as PostgreSQL's does,
+`renameForeignKeyIndex` renames the index of each foreign key that the
+table had, with `ALTER INDEX`'s `RENAME TO`, to the name that the plugin
+would give it now: after the table's new name, and a column's, if the
+column is renamed too. A table has the columns of every entity that maps
+it, so that a subentity's columns are in its parent's table in
 single-table inheritance, where they allow null, and a partial entity's
 are in its base entity's. A flattened or derived attribute has no
 column. A foreign key comes from a to-one whose joins end at its
@@ -662,8 +668,8 @@ destination's primary key, and not from one that propagates its primary
 key, whose destination has the key back. Column types follow Entity
 Modeler's own migrations, from an attribute's prototype, value class and
 value type, with their mismatches with Wonder's API fixed. Apart from
-that rename, as for a migration written by hand, the SQL comes from the
-database's EOF plugin when the migration runs.
+those renames, as for a migration written by hand, the SQL comes from
+the database's EOF plugin when the migration runs.
 
 Where a model change doesn't say what to do, the migration has a gap: a
 `// TODO eogen:` comment that says what to decide, and `EOGEN_GAP`,
@@ -680,9 +686,10 @@ with the code `migration-gap`. There is a gap for:
   attribute that keeps its name while its column's changes renames the
   column, and an entity that keeps its name while its table's changes
   renames the table. The gap for a table says to rename its primary key
-  constraint and support too, which Wonder has no call for, and how on
-  PostgreSQL, whose plugin names the constraint after the table, and
-  looks for the sequence by the table's name;
+  constraint and support, and its foreign keys' indexes, too, which
+  Wonder has no call for, and how on PostgreSQL, whose plugin names the
+  constraint and the indexes after the table, and looks for the sequence
+  by the table's name;
 * a column whose type changes, whose values may need converting. Where
   eogen has no call for a column, as for a class it doesn't know, or a
   string kept in a `jsonb` or `uuid` column, its type is its external

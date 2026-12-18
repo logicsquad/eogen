@@ -275,7 +275,10 @@ public final class GeneratedMigration {
 	 * with a primary key has {@code renamePrimaryKeyConstraint}, which renames
 	 * the constraint where the database's plugin names it after the table, and
 	 * {@code movePrimaryKeySupport}, which moves the support to the table's new
-	 * name. Each comes with the methods that it calls.
+	 * name. One that renames a table with a foreign key has
+	 * {@code renameForeignKeyIndex}, which renames the index that the plugin
+	 * made for the foreign key, where it names the index after the table. Each
+	 * comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */
