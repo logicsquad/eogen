@@ -26,7 +26,9 @@ public class PostgresqlSynchronizationFactory extends EOSynchronizationFactory {
 		for (EOAttribute attribute : entity.primaryKeyAttributes()) {
 			columns.addObject(attribute.columnName());
 		}
-		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + entity.externalName() + " ADD CONSTRAINT " + entity.externalName() + "_pk PRIMARY KEY (" + String.join(", ", columns) + ")"));
+		// The constraint is named after the table without its schema.
+		String table = entity.externalName();
+		return new NSArray<EOSQLExpression>(_expressionForString("ALTER TABLE " + table + " ADD CONSTRAINT " + table.substring(table.indexOf('.') + 1) + "_pk PRIMARY KEY (" + String.join(", ", columns) + ")"));
 	}
 
 	@Override

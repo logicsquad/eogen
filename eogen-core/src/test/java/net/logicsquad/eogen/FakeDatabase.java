@@ -34,6 +34,13 @@ import java.util.regex.Pattern;
  * it. A foreign key's constraint, whose name PostgreSQL needs to be unique
  * only on its table, needs only the tables.
  * <p>
+ * A name is in the schema that it is qualified with, and an index's and a
+ * named constraint's are in their table's, as on PostgreSQL. A rename takes
+ * a name without a schema, and keeps it in its own, as PostgreSQL's does, or,
+ * {@link #takingTheSchemaInARename() if asked}, a name with one, as MySQL's
+ * does, which puts a name without one in the default schema.
+ * </p>
+ * <p>
  * Or, {@link #endingTheTransactionWithEachStatement() if asked}, as H2 does:
  * each statement ends the transaction, whether or not it fails, so that none
  * fails for an earlier one, but a savepoint set before it is no longer valid.
@@ -131,6 +138,8 @@ final class FakeDatabase {
 
 	private boolean endsWithEachStatement;
 
+	private boolean takesTheSchemaInARename;
+
 	/**
 	 * How many transactions have ended.
 	 */
@@ -184,6 +193,15 @@ final class FakeDatabase {
 	 */
 	FakeDatabase endingTheTransactionWithEachStatement() {
 		endsWithEachStatement = true;
+		return this;
+	}
+
+	/**
+	 * Makes a table's rename take a name with a schema, as MySQL's does, and
+	 * not as PostgreSQL's does.
+	 */
+	FakeDatabase takingTheSchemaInARename() {
+		takesTheSchemaInARename = true;
 		return this;
 	}
 
@@ -338,8 +356,9 @@ final class FakeDatabase {
 				if (!indexes.containsKey(name)) {
 					throw new SQLException("ERROR: relation \"" + name + "\" does not exist", "42P01");
 				}
-				unused(words[5]);
-				indexes.put(words[5], indexes.remove(name));
+				String newIndex = schema(name) + unqualified(words[5]);
+				unused(newIndex);
+				indexes.put(newIndex, indexes.remove(name));
 				break;
 			case "UPDATE _DBUPDATER":
 				break;
@@ -382,8 +401,9 @@ final class FakeDatabase {
 			throw new SQLException("ERROR: syntax error at or near \"INDEX\"", "42601");
 		}
 		exists(tables, matcher.group(2));
-		unused(matcher.group(1));
-		indexes.put(matcher.group(1), matcher.group(2));
+		String index = schema(matcher.group(2)) + matcher.group(1);
+		unused(index);
+		indexes.put(index, matcher.group(2));
 	}
 
 	/**
@@ -396,7 +416,7 @@ final class FakeDatabase {
 	private void alter(String sql, String[] words, String name) throws SQLException {
 		exists(tables, name);
 		if (words.length == 6 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("TO")) {
-			String newName = words[5];
+			String newName = takesTheSchemaInARename ? words[5] : schema(name) + unqualified(words[5]);
 			create(tables, newName);
 			tables.remove(name);
 			for (String column : new ArrayList<>(defaults.keySet())) {
@@ -409,11 +429,12 @@ final class FakeDatabase {
 			return;
 		}
 		if (words.length == 8 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("TO")) {
-			if (!name.equals(constraints.get(words[5]))) {
+			if (!name.equals(constraints.get(schema(name) + words[5]))) {
 				throw new SQLException("ERROR: constraint \"" + words[5] + "\" for table \"" + name + "\" does not exist", "42704");
 			}
-			unused(words[7]);
-			constraints.put(words[7], constraints.remove(words[5]));
+			String newConstraint = schema(name) + unqualified(words[7]);
+			unused(newConstraint);
+			constraints.put(newConstraint, constraints.remove(schema(name) + words[5]));
 			return;
 		}
 		if (words.length > 6 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("FOREIGN")) {
@@ -425,8 +446,9 @@ final class FakeDatabase {
 			return;
 		}
 		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {
-			unused(words[5]);
-			constraints.put(words[5], name);
+			String constraint = schema(name) + unqualified(words[5]);
+			unused(constraint);
+			constraints.put(constraint, name);
 			return;
 		}
 		Matcher matcher = SET_DEFAULT.matcher(sql);
@@ -445,6 +467,24 @@ final class FakeDatabase {
 		if (tables.contains(name) || sequences.contains(name) || constraints.containsKey(name) || indexes.containsKey(name)) {
 			throw new SQLException("ERROR: relation \"" + name + "\" already exists", "42P07");
 		}
+	}
+
+	/**
+	 * Returns the schema of a name, with a full stop, or empty.
+	 */
+	private static String schema(String name) {
+		return name.substring(0, name.lastIndexOf('.') + 1);
+	}
+
+	/**
+	 * Returns a name that a statement creates or renames something to, which
+	 * takes no schema, as on PostgreSQL.
+	 */
+	private static String unqualified(String name) throws SQLException {
+		if (name.contains(".")) {
+			throw new SQLException("ERROR: syntax error at or near \".\"", "42601");
+		}
+		return name;
 	}
 
 	private static void exists(Set<String> names, String name) throws SQLException {

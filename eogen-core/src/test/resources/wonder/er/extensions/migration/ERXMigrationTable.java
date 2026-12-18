@@ -283,10 +283,14 @@ public class ERXMigrationTable {
 	}
 
 	@SuppressWarnings("unchecked")
-	public void renameTo(String newName) throws SQLException {
+	public NSArray<EOSQLExpression> _renameToExpressions(String newName) {
 		NSArray<EOSQLExpression> expressions = _database.synchronizationFactory().statementsToRenameTableNamed(name(), newName, NSDictionary.EmptyDictionary);
 		ERXMigrationDatabase._ensureNotEmpty(expressions, "rename table", true);
-		_execute(expressions);
+		return expressions;
+	}
+
+	public void renameTo(String newName) throws SQLException {
+		_execute(_renameToExpressions(newName));
 		_setName(newName);
 	}
 
