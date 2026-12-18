@@ -98,6 +98,12 @@ public final class GeneratedMigration {
 
 	private final List<String> methodLines;
 
+	/**
+	 * The names of the methods in {@link #methodLines} that the upgrade lines
+	 * call.
+	 */
+	private final List<String> methods;
+
 	private final Set<String> imports;
 
 	private final List<Dependency> dependencies;
@@ -118,6 +124,7 @@ public final class GeneratedMigration {
 		this.changes = Collections.unmodifiableList(new ArrayList<>(writer.getChanges()));
 		this.upgradeLines = Collections.unmodifiableList(new ArrayList<>(writer.getLines()));
 		this.methodLines = Collections.unmodifiableList(new ArrayList<>(writer.getMethodLines()));
+		this.methods = Collections.unmodifiableList(new ArrayList<>(writer.getMethods()));
 		Set<String> imports = new TreeSet<>(writer.getImports());
 		if (!dependencies.isEmpty()) {
 			imports.add("com.webobjects.foundation.NSArray");
@@ -264,7 +271,9 @@ public final class GeneratedMigration {
 	 * call, each indented with a tab, after an empty line, for the class's body
 	 * to end with, or empty. A migration that drops a table has
 	 * {@code dropPrimaryKeySupport}, which drops what the table's primary key
-	 * needed, such as its sequence on PostgreSQL.
+	 * needed, such as its sequence on PostgreSQL, and one that renames a table
+	 * with a primary key has {@code movePrimaryKeySupport}, which moves it to
+	 * the table's new name. Either comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */
@@ -278,7 +287,12 @@ public final class GeneratedMigration {
 	 * {@link #getMethodLines()} out, or null.
 	 */
 	String missingMethod(String content) {
-		return methodLines.isEmpty() || content.contains(" " + MigrationWriter.DROP_PRIMARY_KEY_SUPPORT + "(ERXMigrationDatabase ") ? null : MigrationWriter.DROP_PRIMARY_KEY_SUPPORT;
+		for (String method : methods) {
+			if (!content.contains(" " + method + "(ERXMigrationDatabase ")) {
+				return method;
+			}
+		}
+		return null;
 	}
 
 	/**

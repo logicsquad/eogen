@@ -48,8 +48,12 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * Wonder's drop of a table leaves the primary key support that
  * {@code setPrimaryKey} made for it, such as PostgreSQL's sequence, so each
  * dropped table is followed by a call to
- * {@link #DROP_PRIMARY_KEY_SUPPORT a method} that drops it, which the
- * migration has too, as {@link #getMethodLines()} gives it.
+ * {@link #DROP_PRIMARY_KEY_SUPPORT a method} that drops it. Wonder's rename of
+ * a table leaves it under the old name, by which the database's plugin no
+ * longer finds it, so the rename of a table with a primary key is followed by
+ * a call to {@link #MOVE_PRIMARY_KEY_SUPPORT another} that moves it to the
+ * new name. The migration has the methods too, as {@link #getMethodLines()}
+ * gives them.
  * </p>
  * <p>
  * A table or a column that the model keeps, though it no longer maps it, is
@@ -78,21 +82,26 @@ final class MigrationWriter {
 	static final String DROP_PRIMARY_KEY_SUPPORT = "dropPrimaryKeySupport";
 
 	/**
-	 * The classes that the method uses.
+	 * The name of the method, which a migration that renames a table with a
+	 * primary key has, that moves the table's primary key support from its old
+	 * name to its new one.
 	 */
-	private static final List<String> DROP_PRIMARY_KEY_SUPPORT_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
-			"com.webobjects.eoaccess.EOAttribute", "com.webobjects.eoaccess.EOEntity", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray",
-			"com.webobjects.foundation.NSMutableArray", "com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities", "er.extensions.migration.ERXMigrationTable"));
+	static final String MOVE_PRIMARY_KEY_SUPPORT = "movePrimaryKeySupport";
 
 	/**
-	 * The method, indented for a class, after an empty line. It asks the
-	 * database's plugin for the statements, as {@code ERXMigrationTable}'s own
-	 * {@code dropPrimaryKey} does, but that fails where a plugin has none.
-	 * PostgreSQL's drops a sequence whether or not the table has one, and a
-	 * statement that fails there fails every one after it in the transaction,
-	 * hence the savepoint. On a database whose statements of this kind end the
-	 * transaction, such as H2, the savepoint is gone once one has failed, and
-	 * rolling back to it fails too, which matters as little.
+	 * The classes that the methods use, either of them with
+	 * {@link #PRIMARY_KEY_SUPPORT_HELPERS the methods that they call}.
+	 */
+	private static final List<String> PRIMARY_KEY_SUPPORT_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
+			"com.webobjects.eoaccess.EOAttribute", "com.webobjects.eoaccess.EOEntity", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray",
+			"com.webobjects.foundation.NSMutableArray", "com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities", "er.extensions.migration.ERXMigrationColumn",
+			"er.extensions.migration.ERXMigrationTable"));
+
+	/**
+	 * The method that drops a dropped table's primary key support, indented for
+	 * a class, after an empty line. It asks the database's plugin for the
+	 * statements, as {@code ERXMigrationTable}'s own {@code dropPrimaryKey}
+	 * does, but that fails where a plugin has none.
 	 */
 	private static final List<String> DROP_PRIMARY_KEY_SUPPORT_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
@@ -101,19 +110,85 @@ final class MigrationWriter {
 			"\t * table's drop leaves behind. A database that has none, or that needs none, stays as it is.",
 			"\t */",
 			"\tprivate static void " + DROP_PRIMARY_KEY_SUPPORT + "(ERXMigrationDatabase database, ERXMigrationTable table, String... primaryKey) throws SQLException {",
-			"\t\tEOEntity entity = table._blankEntity();",
-			"\t\tNSMutableArray<EOAttribute> attributes = new NSMutableArray<EOAttribute>();",
+			"\t\tNSMutableArray<ERXMigrationColumn> columns = new NSMutableArray<ERXMigrationColumn>();",
 			"\t\tfor (String column : primaryKey) {",
-			"\t\t\tattributes.addObject(table.existingColumnNamed(column)._newAttribute(entity));",
+			"\t\t\tcolumns.addObject(table.existingColumnNamed(column));",
+			"\t\t}",
+			"\t\texecuteAllOrNone(database, database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(primaryKeyEntityGroup(table, table.name(), columns)));",
+			"\t}"));
+
+	/**
+	 * The method that moves a renamed table's primary key support, indented
+	 * for a class, after an empty line. It drops the support under the old name
+	 * and under the new one, where a table of that name may have left it, or
+	 * the application made it once it found none, and then makes it with the
+	 * statements that {@code setPrimaryKey} ran. The plugin makes them from
+	 * the primary key's attributes, and PostgreSQL's makes a sequence only for
+	 * a number, but {@code existingColumnNamed} gives a column no type: so each
+	 * column comes with its type, and the method makes the column as
+	 * {@code existingColumnNamed} would, with that type.
+	 */
+	private static final List<String> MOVE_PRIMARY_KEY_SUPPORT_METHOD = Collections.unmodifiableList(Arrays.asList(
+			"",
+			"\t/**",
+			"\t * Moves what the primary key of a renamed table needs, such as its sequence on PostgreSQL, from the",
+			"\t * table's old name, by which the database's plugin no longer finds it, to its new one: it drops what",
+			"\t * there is under either name, then makes it as setPrimaryKey did. A database that needs none stays as",
+			"\t * it is. Each column of the primary key comes with its type, one of java.sql.Types, since a plugin may",
+			"\t * make support only for a number.",
+			"\t */",
+			"\tprivate static void " + MOVE_PRIMARY_KEY_SUPPORT + "(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, Object... primaryKey) throws SQLException {",
+			"\t\tNSMutableArray<ERXMigrationColumn> columns = new NSMutableArray<ERXMigrationColumn>();",
+			"\t\tfor (int i = 0; i < primaryKey.length; i += 2) {",
+			"\t\t\t// As existingColumnNamed makes a column, but with its type.",
+			"\t\t\tERXMigrationColumn column = table._newColumn((String) primaryKey[i], (Integer) primaryKey[i + 1], 0, 0, 0, false, null, null, false);",
+			"\t\t\tcolumn._setNew(false);",
+			"\t\t\tcolumns.addObject(column);",
+			"\t\t}",
+			"\t\tNSArray<EOEntity> entityGroup = primaryKeyEntityGroup(table, table.name(), columns);",
+			"\t\texecuteAllOrNone(database, database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(primaryKeyEntityGroup(table, oldName, columns)));",
+			"\t\t// A table that had the new name may have left support under it, or the application made it.",
+			"\t\texecuteAllOrNone(database, database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(entityGroup));",
+			"\t\texecuteAllOrNone(database, database.synchronizationFactory().primaryKeySupportStatementsForEntityGroup(entityGroup));",
+			"\t}"));
+
+	/**
+	 * The methods that {@link #DROP_PRIMARY_KEY_SUPPORT_METHOD} and
+	 * {@link #MOVE_PRIMARY_KEY_SUPPORT_METHOD} call, indented for a class, each
+	 * after an empty line. A statement of PostgreSQL's plugin that drops a
+	 * sequence fails if there is none, as for a primary key of two columns, and
+	 * a statement that fails there fails every one after it in the transaction,
+	 * hence the savepoint. On a database whose statements of this kind end the
+	 * transaction, such as H2, the savepoint is gone once one has failed, and
+	 * rolling back to it fails too, which matters as little.
+	 */
+	private static final List<String> PRIMARY_KEY_SUPPORT_HELPERS = Collections.unmodifiableList(Arrays.asList(
+			"",
+			"\t/**",
+			"\t * Returns a table, under a name, with its primary key, as the entity group that the database's plugin",
+			"\t * gives the statements for primary key support for.",
+			"\t */",
+			"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {",
+			"\t\tEOEntity entity = table._blankEntity();",
+			"\t\tentity.setExternalName(name);",
+			"\t\tNSMutableArray<EOAttribute> attributes = new NSMutableArray<EOAttribute>();",
+			"\t\tfor (ERXMigrationColumn column : primaryKey) {",
+			"\t\t\tattributes.addObject(column._newAttribute(entity));",
 			"\t\t}",
 			"\t\tentity.setPrimaryKeyAttributes(attributes);",
-			"\t\tNSArray<EOSQLExpression> expressions = database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(new NSArray<EOEntity>(entity));",
+			"\t\treturn new NSArray<EOEntity>(entity);",
+			"\t}",
+			"",
+			"\t/**",
+			"\t * Runs statements of the database's plugin, if it has any, and undoes them if one fails, as when there",
+			"\t * is nothing to drop, so that it fails neither the migration nor, as on PostgreSQL, the rest of its",
+			"\t * transaction.",
+			"\t */",
+			"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {",
 			"\t\tif (expressions == null || expressions.count() == 0 || !(database.adaptorChannel().adaptorContext() instanceof JDBCContext)) {",
 			"\t\t\treturn;",
 			"\t\t}",
 			"\t\tConnection connection = ((JDBCContext) database.adaptorChannel().adaptorContext()).connection();",
-			"\t\t// A statement that fails, as when there is nothing to drop, mustn't fail the migration, or, as on",
-			"\t\t// PostgreSQL, the rest of its transaction.",
 			"\t\tSavepoint savepoint = connection.getAutoCommit() || !connection.getMetaData().supportsSavepoints() ? null : connection.setSavepoint();",
 			"\t\ttry {",
 			"\t\t\tERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(expressions));",
@@ -224,6 +299,11 @@ final class MigrationWriter {
 	private boolean dropsPrimaryKeySupport;
 
 	/**
+	 * Whether a call moves a renamed table's primary key support.
+	 */
+	private boolean movesPrimaryKeySupport;
+
+	/**
 	 * The earlier version's tables that an entity renamed, and the names they
 	 * now have, by the old name without case.
 	 */
@@ -270,10 +350,36 @@ final class MigrationWriter {
 	/**
 	 * Returns the lines of the methods that the method's body calls, each
 	 * indented for a class, after an empty line, or empty: the one that drops a
-	 * dropped table's primary key support.
+	 * dropped table's primary key support, the one that moves a renamed table's,
+	 * and those that they call.
 	 */
 	List<String> getMethodLines() {
-		return dropsPrimaryKeySupport ? DROP_PRIMARY_KEY_SUPPORT_METHOD : Collections.<String>emptyList();
+		List<String> methods = new ArrayList<>();
+		if (dropsPrimaryKeySupport) {
+			methods.addAll(DROP_PRIMARY_KEY_SUPPORT_METHOD);
+		}
+		if (movesPrimaryKeySupport) {
+			methods.addAll(MOVE_PRIMARY_KEY_SUPPORT_METHOD);
+		}
+		if (!methods.isEmpty()) {
+			methods.addAll(PRIMARY_KEY_SUPPORT_HELPERS);
+		}
+		return methods;
+	}
+
+	/**
+	 * Returns the names of the methods that the method's body calls, of those
+	 * that {@link #getMethodLines()} has, or empty.
+	 */
+	List<String> getMethods() {
+		List<String> methods = new ArrayList<>();
+		if (dropsPrimaryKeySupport) {
+			methods.add(DROP_PRIMARY_KEY_SUPPORT);
+		}
+		if (movesPrimaryKeySupport) {
+			methods.add(MOVE_PRIMARY_KEY_SUPPORT);
+		}
+		return methods;
 	}
 
 	/**
@@ -639,6 +745,9 @@ final class MigrationWriter {
 			if (renamed) {
 				change("Renames " + oldName + " to " + after.getName() + ".");
 				statement(variable + ".renameTo(" + literal(after.getName()) + ");");
+				if (!before.getPrimaryKey().isEmpty()) {
+					movePrimaryKeySupport(variable, before);
+				}
 			}
 			for (Runnable statement : statements) {
 				statement.run();
@@ -852,9 +961,32 @@ final class MigrationWriter {
 			}
 			statement(call.append(");").toString());
 			dropsPrimaryKeySupport = true;
-			imports.addAll(DROP_PRIMARY_KEY_SUPPORT_IMPORTS);
+			imports.addAll(PRIMARY_KEY_SUPPORT_IMPORTS);
 		}
 		lines.add("");
+	}
+
+	/**
+	 * Writes the move of a renamed table's primary key support, by its variable,
+	 * from its old name to its new one, right after the rename, while its
+	 * primary key's columns have the names they had. Each comes with the
+	 * {@code java.sql.Types} constant of its type, or {@code OTHER}, which
+	 * {@code existingColumnNamed} gives a column, if eogen can't tell.
+	 *
+	 * @param variable the table's variable
+	 * @param table the table, as the earlier version has it
+	 */
+	private void movePrimaryKeySupport(String variable, Table table) {
+		StringBuilder call = new StringBuilder(MOVE_PRIMARY_KEY_SUPPORT).append("(database, ").append(variable).append(", ").append(literal(table.getName()));
+		for (String name : table.getPrimaryKey()) {
+			Column column = table.getColumns().get(Schema.key(name));
+			ColumnType type = column == null ? null : column.getType();
+			call.append(", ").append(literal(name)).append(", Types.").append(type == null || type.getJdbcType() == null ? "OTHER" : type.getJdbcType());
+		}
+		statement(call.append(");").toString());
+		movesPrimaryKeySupport = true;
+		imports.add("java.sql.Types");
+		imports.addAll(PRIMARY_KEY_SUPPORT_IMPORTS);
 	}
 
 	/**

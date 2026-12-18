@@ -2,6 +2,7 @@ package net.logicsquad.eogen;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.io.File;
@@ -21,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -46,8 +48,8 @@ import net.logicsquad.eogen.migration.MigrationResult.Status;
  * has one migration, {@code Shop0}, after changing its model in one way at a
  * time, and compares them with the earlier version of the model, a copy of
  * the fixture's. Each migration must compile against stubs of Project
- * Wonder's API, but at its gaps. Those that drop a table also run, with the
- * stubs, on a {@link FakeDatabase}.
+ * Wonder's API, but at its gaps. Those that drop or rename a table also run,
+ * with the stubs, on a {@link FakeDatabase}.
  */
 class MigrationTest {
 	/**
@@ -356,17 +358,22 @@ class MigrationTest {
 		assertThat(read(result)).contains(
 				"\t}\n\n\t/**\n\t * Drops what the primary key of a dropped table needed, such as its sequence on PostgreSQL, which the\n",
 				"\tprivate static void dropPrimaryKeySupport(ERXMigrationDatabase database, ERXMigrationTable table, String... primaryKey) throws SQLException {\n",
-				"database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(new NSArray<EOEntity>(entity));",
-				"import java.sql.Connection;\nimport java.sql.SQLException;\nimport java.sql.Savepoint;\n").endsWith("\t\t\t}\n\t\t}\n\t}\n}\n");
+				"executeAllOrNone(database, database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(primaryKeyEntityGroup(table, table.name(), columns)));",
+				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
+				"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
+				"import java.sql.Connection;\nimport java.sql.SQLException;\nimport java.sql.Savepoint;\n").doesNotContain(" movePrimaryKeySupport(", "import java.sql.Types;")
+				.endsWith("\t\t\t}\n\t\t}\n\t}\n}\n");
 		assertThat(created(result).getChanges()).containsExactly("Drops shipment.");
 		assertThat(created(result).getDropped()).containsExactly("shipment");
 		assertThat(result.describeKeeping()).isEqualTo("To keep a table or a column that a model no longer maps, such as Shop's shipment, list it in the model's userInfo under eogen.keep.");
 		assertCompilesButAtGaps(result);
 
-		FakeDatabase database = new FakeDatabase().table("shipment").sequence("shipment_seq").table("shop_order").sequence("shop_order_seq");
+		FakeDatabase database = new FakeDatabase().table("shipment").sequence("shipment_seq").nextval("shipment.id", "shipment_seq").table("shop_order").sequence("shop_order_seq")
+				.nextval("shop_order.id", "shop_order_seq");
 		run(created(result), database, POSTGRESQL);
 		assertThat(database.getTables()).containsExactly("shop_order");
 		assertThat(database.getSequences()).containsExactly("shop_order_seq");
+		assertThat(database.getDefaults()).containsOnlyKeys("shop_order.id");
 	}
 
 	/**
@@ -517,14 +524,7 @@ class MigrationTest {
 	 */
 	@Test
 	void reportsATemplateThatLeavesOutTheMethodsThatAMigrationCalls() throws Exception {
-		Path template = fixture.resolve("src/main/templates/ShopMigration.java");
-		List<String> lines = new ArrayList<>(Arrays.asList("package ${migration.packageName};", "", "#foreach ($line in $migration.importLines)", "$line", "#end", "",
-				"public class ${migration.className} extends ERXMigrationDatabase.Migration {", "\t@Override",
-				"\tpublic void downgrade(EOEditingContext editingContext, ERXMigrationDatabase database) throws Throwable {", "\t}", "", "\t@Override",
-				"\tpublic void upgrade(EOEditingContext editingContext, ERXMigrationDatabase database) throws Throwable {", "#foreach ($line in $migration.upgradeLines)", "$line", "#end", "\t}",
-				"}"));
-		Files.createDirectories(template.getParent());
-		Files.write(template, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+		List<String> lines = templateWithoutMethods();
 		addShipment(earlier);
 		MigrationOptions options = options();
 		options.setTemplate("src/main/templates/ShopMigration.java");
@@ -535,10 +535,41 @@ class MigrationTest {
 						+ "$migration.methodLines, which has it."));
 
 		lines.addAll(lines.size() - 1, Arrays.asList("#foreach ($line in $migration.methodLines)", "$line", "#end"));
-		Files.write(template, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+		Files.write(fixture.resolve("src/main/templates/ShopMigration.java"), (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
 		result = fixture.generator().generateMigrations(options, true);
 		assertThat(result.getFindings()).isEmpty();
 		assertCompilesButAtGaps(result);
+	}
+
+	@Test
+	void reportsATemplateThatLeavesOutTheMethodThatARenameCalls() throws Exception {
+		templateWithoutMethods();
+		renameTag(fixture.resolve("src/main/resources"));
+		MigrationOptions options = options();
+		options.setTemplate("src/main/templates/ShopMigration.java");
+		MigrationResult result = fixture.generator().generateMigrations(options, true);
+		assertThat(result.isWritten()).isFalse();
+		assertThat(result.getFindings()).extracting(Finding::getMessage).containsExactly(
+				"src/main/java/com/example/shop/migrations/Shop1.java: its upgrade method calls movePrimaryKeySupport, but the migration template src/main/templates/ShopMigration.java doesn't write "
+						+ "$migration.methodLines, which has it.");
+	}
+
+	/**
+	 * Writes a project's own migration template, as one written before
+	 * migrations had methods would be, with no {@code $migration.methodLines}.
+	 *
+	 * @return its lines
+	 */
+	private List<String> templateWithoutMethods() throws IOException {
+		Path template = fixture.resolve("src/main/templates/ShopMigration.java");
+		List<String> lines = new ArrayList<>(Arrays.asList("package ${migration.packageName};", "", "#foreach ($line in $migration.importLines)", "$line", "#end", "",
+				"public class ${migration.className} extends ERXMigrationDatabase.Migration {", "\t@Override",
+				"\tpublic void downgrade(EOEditingContext editingContext, ERXMigrationDatabase database) throws Throwable {", "\t}", "", "\t@Override",
+				"\tpublic void upgrade(EOEditingContext editingContext, ERXMigrationDatabase database) throws Throwable {", "#foreach ($line in $migration.upgradeLines)", "$line", "#end", "\t}",
+				"}"));
+		Files.createDirectories(template.getParent());
+		Files.write(template, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+		return lines;
 	}
 
 	/**
@@ -697,16 +728,169 @@ class MigrationTest {
 				tuple(Finding.Severity.WARNING, Finding.UNUSED_KEEP, "Shop's eogen.keep names shipmnt, but the earlier version of Shop neither maps nor keeps it, so it does nothing."));
 	}
 
+	/**
+	 * Wonder renames the table alone, and PostgreSQL's plugin looks for the
+	 * sequence by the table's name, so the migration moves it, and the
+	 * column's default with it. The key's column comes with its type, since
+	 * the plugin makes a sequence only for a number.
+	 */
 	@Test
-	void renamesTheTableOfAnEntityThatKeepsItsName() throws Exception {
-		edit("Shop.eomodeld/Tag.plist", "externalName = tag;", "externalName = label;");
+	void renamesTheTableOfAnEntityThatKeepsItsNameAndThenMovesItsPrimaryKeySupport() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
 		MigrationResult result = generate();
 		// The join table's foreign key to it stays as it is.
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable tagTable = database.existingTableNamed(\"tag\");",
-				"tagTable.renameTo(\"label\");");
+				"tagTable.renameTo(\"label\");",
+				"movePrimaryKeySupport(database, tagTable, \"tag\", \"id\", Types.INTEGER);");
+		assertThat(created(result).getChanges()).containsExactly("Renames tag to label.");
+		assertThat(read(result)).contains(
+				"\t}\n\n\t/**\n\t * Moves what the primary key of a renamed table needs, such as its sequence on PostgreSQL, from the\n",
+				"\tprivate static void movePrimaryKeySupport(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, Object... primaryKey) throws SQLException {\n",
+				"ERXMigrationColumn column = table._newColumn((String) primaryKey[i], (Integer) primaryKey[i + 1], 0, 0, 0, false, null, null, false);",
+				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
+				"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
+				"import java.sql.Types;\n").doesNotContain(" dropPrimaryKeySupport(");
 		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = new FakeDatabase().table("tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("label");
+		assertThat(database.getSequences()).containsExactly("label_seq");
+		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"));
+	}
+
+	/**
+	 * PostgreSQL's plugin makes no sequence for a primary key of two columns,
+	 * but its statement drops one all the same, and fails.
+	 */
+	@Test
+	void renamesAJoinTableWhosePrimaryKeyHasNoSupport() throws Exception {
+		addShipmentItem(earlier);
+		addShipmentItem(fixture.resolve("src/main/resources"));
+		edit("Shop.eomodeld/ShipmentItem.plist", "externalName = \"shipment_item\";", "externalName = \"consignment_item\";");
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable shipmentItemTable = database.existingTableNamed(\"shipment_item\");",
+				"shipmentItemTable.renameTo(\"consignment_item\");",
+				"movePrimaryKeySupport(database, shipmentItemTable, \"shipment_item\", \"item_id\", Types.INTEGER, \"shipment_id\", Types.INTEGER);");
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = new FakeDatabase().table("shipment_item");
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("consignment_item");
+		assertThat(database.getSequences()).isEmpty();
+	}
+
+	/**
+	 * The table was made by hand, or its sequence has gone already: the
+	 * plugin's statements make the new one all the same, as the plugin would
+	 * once the application asked it for a key.
+	 */
+	@Test
+	void renamesATableWhoseDatabaseLacksItsSequence() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		FakeDatabase database = new FakeDatabase().table("tag");
+		run(created(generate()), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("label");
+		assertThat(database.getSequences()).containsExactly("label_seq");
+		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"));
+	}
+
+	/**
+	 * A table of the new name was dropped before migrations dropped its
+	 * sequence, or the application made the sequence when it found none. The
+	 * migration makes it again, set to the renamed table's largest key.
+	 */
+	@Test
+	void renamesATableWhoseDatabaseHasTheNewSequenceAlready() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		FakeDatabase database = new FakeDatabase().table("tag").sequence("tag_seq").nextval("tag.id", "tag_seq").sequence("label_seq");
+		run(created(generate()), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("label");
+		assertThat(database.getSequences()).containsExactly("label_seq");
+		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"));
+	}
+
+	@Test
+	void renamesATableWhoseDatabaseNeedsNoPrimaryKeySupport() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		FakeDatabase database = new FakeDatabase().table("tag");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("label");
+		assertThat(database.getSequences()).isEmpty();
+	}
+
+	/**
+	 * A migration renames tag, and the next creates another table under its
+	 * old name. The sequence left behind under that name would be in the way
+	 * of its {@code setPrimaryKey}, but no longer is. On PostgreSQL, the
+	 * renamed table's primary key constraint keeps its name, tag_pk, which
+	 * still is, and which Wonder has no call to rename: so with the constraint
+	 * renamed by hand, the migration runs, and without, it fails.
+	 */
+	@Test
+	void createsATableUnderTheOldNameOfARenamedOneOnceItsConstraintIsRenamed() throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		renameTag(resources);
+		ModelMigration rename = created(generate());
+		assertThat(rename.getClassName()).isEqualTo("com.example.shop.migrations.Shop1");
+		renameTag(earlier);
+		addModelEntity(resources, "Badge", "tag");
+		ModelMigration creation = created(generate());
+		assertThat(creation.getClassName()).isEqualTo("com.example.shop.migrations.Shop2");
+		assertThat(creation.getChanges()).containsExactly("Creates tag.");
+
+		FakeDatabase failing = new FakeDatabase().table("tag").constraint("tag_pk", "tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
+		run(rename, failing, POSTGRESQL);
+		assertThat(failing.getSequences()).containsExactly("label_seq");
+		assertThat(failing.getConstraints()).containsExactly(entry("tag_pk", "label"));
+		assertThatThrownBy(() -> run(creation, failing, POSTGRESQL)).hasMessageContaining("ALTER TABLE tag ADD CONSTRAINT tag_pk")
+				.hasRootCauseMessage("ERROR: relation \"tag_pk\" already exists");
+
+		FakeDatabase database = new FakeDatabase().table("tag").constraint("tag_pk", "tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
+		run(rename, database, POSTGRESQL);
+		database.constraint("label_pk", database.getConstraints().remove("tag_pk"));
+		run(creation, database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("label", "tag");
+		assertThat(database.getSequences()).containsExactly("label_seq", "tag_seq");
+		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"), entry("tag.id", "tag_seq"));
+		assertThat(database.getConstraints()).containsExactly(entry("label_pk", "label"), entry("tag_pk", "tag"));
+	}
+
+	/**
+	 * A migration that drops one table and renames another has both methods,
+	 * and the methods that they call once.
+	 */
+	@Test
+	void dropsOneTableAndRenamesAnother() throws Exception {
+		addShipment(earlier);
+		renameTag(fixture.resolve("src/main/resources"));
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable tagTable = database.existingTableNamed(\"tag\");",
+				"tagTable.renameTo(\"label\");",
+				"movePrimaryKeySupport(database, tagTable, \"tag\", \"id\", Types.INTEGER);",
+				"",
+				"ERXMigrationTable shipmentTable = database.existingTableNamed(\"shipment\");",
+				"shipmentTable.drop();",
+				"dropPrimaryKeySupport(database, shipmentTable, \"id\");");
+		String content = read(result);
+		for (String method : Arrays.asList(" dropPrimaryKeySupport(ERXMigrationDatabase ", " movePrimaryKeySupport(ERXMigrationDatabase ", " primaryKeyEntityGroup(ERXMigrationTable ",
+				" executeAllOrNone(ERXMigrationDatabase ")) {
+			assertThat(content.split(Pattern.quote(method), -1)).as(method).hasSize(2);
+		}
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = new FakeDatabase().table("shipment").sequence("shipment_seq").nextval("shipment.id", "shipment_seq").table("tag").sequence("tag_seq").nextval("tag.id",
+				"tag_seq");
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("label");
+		assertThat(database.getSequences()).containsExactly("label_seq");
+		assertThat(database.getDefaults()).containsExactly(entry("label.id", "label_seq"));
 	}
 
 	@Test
@@ -1149,6 +1333,14 @@ class MigrationTest {
 		Path model = resources.resolve("Shop.eomodeld");
 		replace(model.resolve("index.eomodeld"), "        {className = \"com.example.shop.Shipment\"; name = Shipment; }, \n", "");
 		Files.delete(model.resolve("Shipment.plist"));
+	}
+
+	/**
+	 * Renames the table of the Shop model's Tag, in a folder, from tag to
+	 * label.
+	 */
+	private static void renameTag(Path resources) throws IOException {
+		replace(resources.resolve("Shop.eomodeld/Tag.plist"), "externalName = tag;", "externalName = label;");
 	}
 
 	/**

@@ -643,17 +643,22 @@ behind, where it is in the way of a new table with the old one's name:
 the migration has a method, `dropPrimaryKeySupport`, which asks the
 database's plugin for the statements, as `setPrimaryKey` did for those
 that made it, and leaves a database with nothing to drop as it is. A
-table has the columns of every entity that maps it, so
-that a subentity's columns are in its parent's table in single-table
-inheritance, where they allow null, and a partial entity's are in its
-base entity's. A flattened or derived attribute has no column. A
-foreign key comes from a to-one whose joins end at its destination's
-primary key, and not from one that propagates its primary key, whose
-destination has the key back. Column types follow Entity Modeler's own
-migrations, from an attribute's prototype, value class and value type,
-with their mismatches with Wonder's API fixed. As for a migration
-written by hand, the SQL comes from the database's EOF plugin when the
-migration runs.
+renamed table takes its primary key support to its new name, which
+Wonder's own rename doesn't, though the plugin looks for it by the
+table's name: the migration's `movePrimaryKeySupport` drops it under the
+old name, and any under the new one, and makes it again with the
+plugin's statements, which on PostgreSQL start the new sequence after
+the table's largest key. A table has the columns of every entity that
+maps it, so that a subentity's columns are in its parent's table in
+single-table inheritance, where they allow null, and a partial entity's
+are in its base entity's. A flattened or derived attribute has no
+column. A foreign key comes from a to-one whose joins end at its
+destination's primary key, and not from one that propagates its primary
+key, whose destination has the key back. Column types follow Entity
+Modeler's own migrations, from an attribute's prototype, value class and
+value type, with their mismatches with Wonder's API fixed. As for a
+migration written by hand, the SQL comes from the database's EOF plugin
+when the migration runs.
 
 Where a model change doesn't say what to do, the migration has a gap: a
 `// TODO eogen:` comment that says what to decide, and `EOGEN_GAP`,
@@ -803,7 +808,7 @@ that the bodies and the methods need, or with
 `importLines(["com.example.Base"])`, those and others; and `$model`, the
 model. A reference with no value is an error, as it is for the classes,
 and so is a template without `methodLines` for a migration that has
-some, as one that drops a table does.
+some, as one that drops or renames a table does.
 The command line does the same with `--migration`, `--from`,
 `--sources`, `--package`, `--template`, `--migration-models`, and
 `--check`, which writes nothing, and exits with status 1 if a model with
