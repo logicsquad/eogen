@@ -930,12 +930,14 @@ final class MigrationWriter {
 	}
 
 	/**
-	 * Returns a column's call, with its arguments, for a gap.
+	 * Returns a column's call, with its arguments, for a gap, or for a column
+	 * with no call, its attribute's class and external type.
 	 */
 	private static String describe(Column column) {
 		ColumnType type = column.getType();
 		if (type == null) {
-			return "a column for " + column.getClassName();
+			String externalType = column.getExternalType() == null || column.getExternalType().trim().isEmpty() ? "" : " with external type " + column.getExternalType().trim();
+			return "a column for " + column.getClassName() + externalType;
 		}
 		switch (type.getArguments()) {
 		case WIDTH:

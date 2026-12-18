@@ -277,6 +277,21 @@ class MigrationTest {
 		assertThat(fixture.resolve("src/main/java/com/example/shop/migrations/Shop1.java")).doesNotExist();
 	}
 
+	@Test
+	void leavesAGapNamingBothExternalTypesWhenAColumnWithNoCallChangesType() throws Exception {
+		addMetadata();
+		edit(ORDER, "externalType = jsonb;", "externalType = json;");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable orderTable = database.existingTableNamed(\"shop_order\");",
+				"// TODO eogen: metadata in shop_order changes from a column for javax.json.JsonObject with external",
+				"// type jsonb to a column for javax.json.JsonObject with external type json. Change it, converting its",
+				"// values if need be, then delete this line.",
+				"EOGEN_GAP;");
+		assertThat(created(result).getChanges()).containsExactly("Changes the type of metadata in shop_order.");
+		assertCompilesButAtGaps(result);
+	}
+
 	/**
 	 * Without an external type, the class is all that eogen has to go on.
 	 */
