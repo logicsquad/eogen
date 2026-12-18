@@ -659,11 +659,14 @@ key and names it after the table, as PostgreSQL's does,
 `renameForeignKeyIndex` renames the index of each foreign key that the
 table had, with `ALTER INDEX`'s `RENAME TO`, to the name that the plugin
 would give it now: after the table's new name, and a column's, if the
-column is renamed too. A table has the columns of every entity that maps
-it, so that a subentity's columns are in its parent's table in
-single-table inheritance, where they allow null, and a partial entity's
-are in its base entity's. A flattened or derived attribute has no
-column. A foreign key comes from a to-one whose joins end at its
+column is renamed too. A table in a schema stays there: Wonder's rename
+gives the plugin the new name with its schema, which MySQL's takes, but
+PostgreSQL's doesn't, so the migration's `renameTable` gives it the name
+without its schema once that fails. A table has the columns of every
+entity that maps it, so that a subentity's columns are in its parent's
+table in single-table inheritance, where they allow null, and a partial
+entity's are in its base entity's. A flattened or derived attribute has
+no column. A foreign key comes from a to-one whose joins end at its
 destination's primary key, and not from one that propagates its primary
 key, whose destination has the key back. Column types follow Entity
 Modeler's own migrations, from an attribute's prototype, value class and
@@ -689,7 +692,8 @@ with the code `migration-gap`. There is a gap for:
   constraint and support, and its foreign keys' indexes, too, which
   Wonder has no call for, and how on PostgreSQL, whose plugin names the
   constraint and the indexes after the table, and looks for the sequence
-  by the table's name;
+  by the table's name, and whose rename takes a new name without its
+  schema;
 * a column whose type changes, whose values may need converting. Where
   eogen has no call for a column, as for a class it doesn't know, or a
   string kept in a `jsonb` or `uuid` column, its type is its external
@@ -700,6 +704,9 @@ with the code `migration-gap`. There is a gap for:
 * a primary key that changes;
 * a foreign key or an index that goes, since Wonder has no call to drop
   one;
+* a table that moves to another schema, or into or out of one, which
+  Wonder's rename does where the database's rename takes a schema, as
+  MySQL's does, but not on PostgreSQL, where the gap says how;
 * a column that the model keeps, but no longer maps, and that doesn't
   allow null, since a new row has no value for it (see below);
 * the version of another model to depend on, when eogen finds no

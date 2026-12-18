@@ -32,10 +32,14 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * for the rows where a column is null when it no longer allows null; for a
  * column, or a table, that is dropped while another is added, which may be a
  * rename; for a column whose type changes; for a primary key that changes;
- * and for a foreign key or an index that is dropped, for which Wonder has no
- * call. An attribute that keeps its name while its column's changes renames
- * the column, and an entity that keeps its name while its table's changes
- * renames the table.
+ * for a foreign key or an index that is dropped, for which Wonder has no
+ * call; and for a table that moves to another schema, which Wonder's rename
+ * doesn't do on PostgreSQL. An attribute that keeps its name while its
+ * column's changes renames the column, and an entity that keeps its name
+ * while its table's changes renames the table, with Wonder's call, or, for a
+ * table in a schema, which Wonder's call gives the new name with the schema,
+ * with {@link #RENAME_TABLE a method} that gives it the name without, where
+ * the database takes only that.
  * </p>
  * <p>
  * The calls come in this order: for each table that both versions have, in
@@ -59,6 +63,7 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * too, so it is followed by a call to {@link #RENAME_FOREIGN_KEY_INDEX a
  * fourth} for each foreign key that the table had, which renames the index.
  * The migration has the methods too, as {@link #getMethodLines()} gives them.
+ * Each finds the table under its new name, with its schema.
  * </p>
  * <p>
  * A table or a column that the model keeps, though it no longer maps it, is
@@ -106,6 +111,51 @@ final class MigrationWriter {
 	 * for the foreign key, where it names the index after the table.
 	 */
 	static final String RENAME_FOREIGN_KEY_INDEX = "renameForeignKeyIndex";
+
+	/**
+	 * The name of the method, which a migration that renames a table in a
+	 * schema, and keeps it there, has, that renames the table.
+	 */
+	static final String RENAME_TABLE = "renameTable";
+
+	/**
+	 * The placeholder that a gap has for the name of one of several new tables.
+	 */
+	private static final String NEW_TABLE = "<new>";
+
+	/**
+	 * The classes that {@link #RENAME_TABLE_METHOD} uses, with
+	 * {@link #EXECUTE_ALL_OR_NONE_METHOD}, which it calls.
+	 */
+	private static final List<String> RENAME_TABLE_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
+			"com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray", "com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities",
+			"er.extensions.migration.ERXMigrationTable"));
+
+	/**
+	 * The method that renames a table in its schema, indented for a class,
+	 * after an empty line. Wonder's {@code renameTo} gives the database's
+	 * plugin the new name as it is, with its schema, which MySQL's and H2's
+	 * renames take, but PostgreSQL's and Derby's don't: they take a name
+	 * without a schema, and keep the table in its own. MySQL's would take that
+	 * as a name in the current database, so the method gives the plugin the new
+	 * name as {@code renameTo} does first, in a savepoint, and only if that
+	 * fails the name without its schema.
+	 */
+	private static final List<String> RENAME_TABLE_METHOD = Collections.unmodifiableList(Arrays.asList(
+			"",
+			"\t/**",
+			"\t * Renames a table in its schema, which Wonder's renameTo doesn't do on every database: it gives the",
+			"\t * database's plugin the new name with the schema, which MySQL's rename takes, but PostgreSQL's doesn't,",
+			"\t * taking a name without one, in the table's own. So the plugin's statement runs with the new name as it",
+			"\t * is, and only if that fails with the name alone, which MySQL's would take as in the current database.",
+			"\t */",
+			"\tprivate static void " + RENAME_TABLE + "(ERXMigrationDatabase database, ERXMigrationTable table, String newName) throws SQLException {",
+			"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName))) {",
+			"\t\t\tString name = newName.substring(newName.lastIndexOf('.') + 1);",
+			"\t\t\tERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(table._renameToExpressions(name)));",
+			"\t\t}",
+			"\t\ttable._setName(newName);",
+			"\t}"));
 
 	/**
 	 * The classes that the methods for a table's primary key use, any of them
@@ -339,22 +389,25 @@ final class MigrationWriter {
 	 * in the transaction, hence the savepoint. On a database whose statements
 	 * of this kind end the transaction, such as H2, the savepoint is gone once
 	 * one has failed, and rolling back to it fails too, which matters as
-	 * little.
+	 * little. It returns false if one failed, for {@link #RENAME_TABLE_METHOD},
+	 * which then tries another.
 	 */
 	private static final List<String> EXECUTE_ALL_OR_NONE_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
 			"\t/**",
 			"\t * Runs statements, if there are any, and undoes them if one fails, as when there is nothing to drop or",
 			"\t * rename, so that it fails neither the migration nor, as on PostgreSQL, the rest of its transaction.",
+			"\t * Returns false if one failed.",
 			"\t */",
-			"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {",
+			"\tprivate static boolean executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {",
 			"\t\tif (expressions == null || expressions.count() == 0 || !(database.adaptorChannel().adaptorContext() instanceof JDBCContext)) {",
-			"\t\t\treturn;",
+			"\t\t\treturn true;",
 			"\t\t}",
 			"\t\tConnection connection = ((JDBCContext) database.adaptorChannel().adaptorContext()).connection();",
 			"\t\tSavepoint savepoint = connection.getAutoCommit() || !connection.getMetaData().supportsSavepoints() ? null : connection.setSavepoint();",
 			"\t\ttry {",
 			"\t\t\tERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(expressions));",
+			"\t\t\treturn true;",
 			"\t\t} catch (RuntimeException e) {",
 			"\t\t\tif (savepoint != null) {",
 			"\t\t\t\ttry {",
@@ -363,6 +416,7 @@ final class MigrationWriter {
 			"\t\t\t\t\t// The statement ended the transaction, as on H2, and the savepoint with it.",
 			"\t\t\t\t}",
 			"\t\t\t}",
+			"\t\t\treturn false;",
 			"\t\t}",
 			"\t}"));
 
@@ -477,6 +531,11 @@ final class MigrationWriter {
 	private boolean renamesForeignKeyIndexes;
 
 	/**
+	 * Whether a call renames a table in its schema.
+	 */
+	private boolean renamesTablesInSchemas;
+
+	/**
 	 * The earlier version's tables that an entity renamed, and the names they
 	 * now have, by the old name without case.
 	 */
@@ -522,13 +581,17 @@ final class MigrationWriter {
 
 	/**
 	 * Returns the lines of the methods that the method's body calls, each
-	 * indented for a class, after an empty line, or empty: the one that drops a
-	 * dropped table's primary key support, the one that renames a renamed
-	 * table's primary key constraint, the one that moves its support, the one
-	 * that renames the indexes of its foreign keys, and those that they call.
+	 * indented for a class, after an empty line, or empty: the one that renames
+	 * a table in its schema, the one that drops a dropped table's primary key
+	 * support, the one that renames a renamed table's primary key constraint,
+	 * the one that moves its support, the one that renames the indexes of its
+	 * foreign keys, and those that they call.
 	 */
 	List<String> getMethodLines() {
 		List<String> methods = new ArrayList<>();
+		if (renamesTablesInSchemas) {
+			methods.addAll(RENAME_TABLE_METHOD);
+		}
 		if (dropsPrimaryKeySupport) {
 			methods.addAll(DROP_PRIMARY_KEY_SUPPORT_METHOD);
 		}
@@ -538,7 +601,7 @@ final class MigrationWriter {
 		if (movesPrimaryKeySupport) {
 			methods.addAll(MOVE_PRIMARY_KEY_SUPPORT_METHOD);
 		}
-		if (!methods.isEmpty()) {
+		if (dropsPrimaryKeySupport || renamesPrimaryKeyConstraint || movesPrimaryKeySupport) {
 			methods.addAll(PRIMARY_KEY_ENTITY_GROUP_METHOD);
 		}
 		if (renamesForeignKeyIndexes) {
@@ -556,6 +619,9 @@ final class MigrationWriter {
 	 */
 	List<String> getMethods() {
 		List<String> methods = new ArrayList<>();
+		if (renamesTablesInSchemas) {
+			methods.add(RENAME_TABLE);
+		}
 		if (dropsPrimaryKeySupport) {
 			methods.add(DROP_PRIMARY_KEY_SUPPORT);
 		}
@@ -936,7 +1002,7 @@ final class MigrationWriter {
 			declare(key, variable, "database.existingTableNamed(" + literal(oldName) + ")");
 			if (renamed) {
 				change("Renames " + oldName + " to " + after.getName() + ".");
-				statement(variable + ".renameTo(" + literal(after.getName()) + ");");
+				renameTable(variable, oldName, after.getName());
 				if (!before.getPrimaryKey().isEmpty()) {
 					renamePrimaryKeyConstraint(variable, before);
 					movePrimaryKeySupport(variable, before);
@@ -1134,10 +1200,14 @@ final class MigrationWriter {
 			owned.add(after.getTables().get(name).getName());
 		}
 		if (!owned.isEmpty()) {
-			String renameTo = owned.size() == 1 ? owned.get(0) : "<new>";
+			String renameTo = owned.size() == 1 ? owned.get(0) : NEW_TABLE;
+			String schema = schemaOnceRenamed(table.getName(), renameTo);
+			// On PostgreSQL, renameTo can't rename a table in a schema.
+			String inSchema = schema.isEmpty() && schemaOf(table.getName()).isEmpty() ? ""
+					: ", or on PostgreSQL, whose rename takes a name without a schema, with the SQL " + series(moveByHand("TABLE", table.getName(), renameTo, schema));
 			String byHand = renameByHand(table, byName, renameTo);
 			gap(table.getName(), "table " + table.getName(), (owned.size() == 1 ? "Is " + owned.get(0) + ", a new table, " : "Is one of " + String.join(", ", owned) + ", new tables, ") + table.getName() + " renamed?",
-					"Then rename it, with database.existingTableNamed(" + literal(table.getName()) + ").renameTo(" + literal(renameTo) + "), and change its columns, rather than drop it and create "
+					"Then rename it, with database.existingTableNamed(" + literal(table.getName()) + ").renameTo(" + literal(renameTo) + ")" + inSchema + ", and change its columns, rather than drop it and create "
 							+ (owned.size() == 1 ? owned.get(0) : "the other") + "." + byHand + " Either way, delete this line.");
 		}
 		if (!byName && table.getPrimaryKey().isEmpty()) {
@@ -1166,13 +1236,17 @@ final class MigrationWriter {
 	 * indexes of the foreign keys, after the table, and look for the primary
 	 * key's support by the table's name. Of a table that the earlier version
 	 * only kept, eogen knows no more than its name, so it names them as
-	 * PostgreSQL's plugin would for a primary key of a number.
+	 * PostgreSQL's plugin would for a primary key of a number. They are in the
+	 * table's schema, which takes its constraint and indexes with it, but not
+	 * its sequence, if it moves to another.
 	 *
 	 * @param table the table, as the earlier version has it
 	 * @param byName whether the earlier version only kept it
 	 * @param renameTo the name to rename it to
 	 */
 	private static String renameByHand(Table table, boolean byName, String renameTo) {
+		String schema = schemaOnceRenamed(table.getName(), renameTo);
+		String inSchema = schema.isEmpty() ? "" : schema + ".";
 		List<String> statements = new ArrayList<>();
 		boolean primaryKey = byName || !table.getPrimaryKey().isEmpty();
 		if (primaryKey) {
@@ -1181,16 +1255,18 @@ final class MigrationWriter {
 		Set<String> indexes = new LinkedHashSet<>();
 		if (byName) {
 			List<String> columns = Collections.singletonList("<columns>");
-			indexes.add("ALTER INDEX " + index(table.getName(), columns) + " RENAME TO " + index(renameTo, columns));
+			indexes.add("ALTER INDEX " + inSchema + index(table.getName(), columns) + " RENAME TO " + index(renameTo, columns));
 		} else {
 			for (ForeignKey foreignKey : table.getForeignKeys()) {
-				indexes.add("ALTER INDEX " + index(table.getName(), foreignKey.getSourceColumns()) + " RENAME TO " + index(renameTo, foreignKey.getSourceColumns()));
+				indexes.add("ALTER INDEX " + inSchema + index(table.getName(), foreignKey.getSourceColumns()) + " RENAME TO " + index(renameTo, foreignKey.getSourceColumns()));
 			}
 		}
 		statements.addAll(indexes);
 		boolean support = byName || hasSequence(table);
 		if (support) {
-			statements.add("ALTER SEQUENCE " + sequence(table.getName()) + " RENAME TO " + sequence(renameTo) + ", which the column's default follows");
+			List<String> sequence = moveByHand("SEQUENCE", sequence(table.getName()), sequence(renameTo), schema);
+			sequence.set(sequence.size() - 1, sequence.get(sequence.size() - 1) + ", which the column's default follows");
+			statements.addAll(sequence);
 		}
 		if (statements.isEmpty()) {
 			return "";
@@ -1198,9 +1274,99 @@ final class MigrationWriter {
 		String constraint = primaryKey ? (support ? "its primary key constraint and support" : "its primary key constraint") : null;
 		String index = byName ? "the index of each of its foreign keys" : indexes.isEmpty() ? null : indexes.size() == 1 ? "its foreign key's index" : "its foreign keys' indexes";
 		String renames = constraint == null ? index : index == null ? constraint : support ? constraint + ", and " + index + "," : constraint + " and " + index;
-		String sql = statements.size() == 1 ? statements.get(0)
-				: String.join(", ", statements.subList(0, statements.size() - 1)) + " and " + statements.get(statements.size() - 1);
-		return " Rename " + renames + " too, for which Wonder has no call: on PostgreSQL, with the SQL " + sql + ".";
+		return " Rename " + renames + " too, for which Wonder has no call: on PostgreSQL, with the SQL " + series(statements) + ".";
+	}
+
+	/**
+	 * Writes the rename of a table, by its variable: with Wonder's
+	 * {@code renameTo} for a table in no schema, with
+	 * {@link #RENAME_TABLE the migration's own method} for one that stays in
+	 * its schema, and with {@code renameTo} after a gap for one that moves to
+	 * another schema, or into or out of one, which no call does on PostgreSQL:
+	 * {@code renameTo} gives its rename a name with a schema, which it doesn't
+	 * take, or one without, which keeps the table in its own.
+	 *
+	 * @param variable the table's variable
+	 * @param oldName the table's old name
+	 * @param newName its new name
+	 */
+	private void renameTable(String variable, String oldName, String newName) {
+		if (Schema.key(schemaOf(oldName)).equals(Schema.key(schemaOf(newName)))) {
+			if (schemaOf(oldName).isEmpty()) {
+				statement(variable + ".renameTo(" + literal(newName) + ");");
+			} else {
+				statement(RENAME_TABLE + "(database, " + variable + ", " + literal(newName) + ");");
+				renamesTablesInSchemas = true;
+				imports.addAll(RENAME_TABLE_IMPORTS);
+			}
+			return;
+		}
+		gap(newName, "table " + oldName, oldName + " moves to another schema, as " + newName + ", which Wonder's renameTo doesn't do on PostgreSQL, whose rename takes a name without a schema, "
+				+ "and keeps a table in its own.", "The next line moves it where the database's rename takes a schema, as MySQL's does. On PostgreSQL, run the SQL "
+						+ series(moveByHand("TABLE", oldName, newName, schemaOnceRenamed(oldName, newName))) + " instead, and then " + variable + "._setName(" + literal(newName)
+						+ "). Either way, delete this line.");
+		statement(variable + ".renameTo(" + literal(newName) + ");");
+	}
+
+	/**
+	 * Returns the schema that a table is in once renamed by hand on
+	 * PostgreSQL: the new name's, or for a new name without one, none if the
+	 * old name has none either, and otherwise {@code <schema>}, for the one
+	 * that the search path names first, which eogen can't tell. For
+	 * {@link #NEW_TABLE}, which stands for one of several, it is the old name's.
+	 */
+	private static String schemaOnceRenamed(String oldName, String newName) {
+		if (newName.equals(NEW_TABLE)) {
+			return schemaOf(oldName);
+		}
+		if (!schemaOf(newName).isEmpty()) {
+			return schemaOf(newName);
+		}
+		return schemaOf(oldName).isEmpty() ? "" : "<schema>";
+	}
+
+	/**
+	 * Returns the SQL that renames a table or a sequence on PostgreSQL, whose
+	 * {@code RENAME TO} takes a name without a schema, and keeps it in its
+	 * own: {@code SET SCHEMA} first, if it moves to another.
+	 *
+	 * @param kind {@code TABLE} or {@code SEQUENCE}
+	 * @param oldName its old name
+	 * @param newName its new name
+	 * @param schema the schema it is in once renamed, or empty for none
+	 */
+	private static List<String> moveByHand(String kind, String oldName, String newName, String schema) {
+		List<String> statements = new ArrayList<>();
+		String name = oldName;
+		if (!Schema.key(schemaOf(oldName)).equals(Schema.key(schema))) {
+			statements.add("ALTER " + kind + " " + oldName + " SET SCHEMA " + schema);
+			name = schema + "." + unqualified(oldName);
+		}
+		if (!Schema.key(unqualified(oldName)).equals(Schema.key(unqualified(newName)))) {
+			statements.add("ALTER " + kind + " " + name + " RENAME TO " + unqualified(newName));
+		}
+		return statements;
+	}
+
+	/**
+	 * Returns a name's schema, without a full stop, or empty.
+	 */
+	private static String schemaOf(String name) {
+		return name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : "";
+	}
+
+	/**
+	 * Returns a name without its schema.
+	 */
+	private static String unqualified(String name) {
+		return name.substring(name.lastIndexOf('.') + 1);
+	}
+
+	/**
+	 * Returns items as a series, as {@code a, b and c}.
+	 */
+	private static String series(List<String> items) {
+		return items.size() == 1 ? items.get(0) : String.join(", ", items.subList(0, items.size() - 1)) + " and " + items.get(items.size() - 1);
 	}
 
 	/**

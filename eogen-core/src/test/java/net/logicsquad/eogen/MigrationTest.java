@@ -360,9 +360,9 @@ class MigrationTest {
 				"\tprivate static void dropPrimaryKeySupport(ERXMigrationDatabase database, ERXMigrationTable table, String... primaryKey) throws SQLException {\n",
 				"executeAllOrNone(database, database.synchronizationFactory().dropPrimaryKeySupportStatementsForEntityGroup(primaryKeyEntityGroup(table, table.name(), columns)));",
 				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
-				"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
+				"\tprivate static boolean executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
 				"import java.sql.Connection;\nimport java.sql.SQLException;\nimport java.sql.Savepoint;\n").doesNotContain(" movePrimaryKeySupport(", "import java.sql.Types;")
-				.endsWith("\t\t\t}\n\t\t}\n\t}\n}\n");
+				.endsWith("\t\t\t}\n\t\t\treturn false;\n\t\t}\n\t}\n}\n");
 		assertThat(created(result).getChanges()).containsExactly("Drops shipment.");
 		assertThat(created(result).getDropped()).containsExactly("shipment");
 		assertThat(result.describeKeeping()).isEqualTo("To keep a table or a column that a model no longer maps, such as Shop's shipment, list it in the model's userInfo under eogen.keep.");
@@ -522,6 +522,42 @@ class MigrationTest {
 		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint too, for which "
 				+ "Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT shipment_item_pk TO consignment_pk. Either way, delete this line.")
 				.doesNotContain("SEQUENCE", "support");
+	}
+
+	/**
+	 * In a schema, the SQL that renames the table, its index and its sequence
+	 * by hand on PostgreSQL gives each new name without the schema, as
+	 * PostgreSQL takes it, and the index's old name with it, since the search
+	 * path may not name the schema.
+	 */
+	@Test
+	void asksWhetherATableDroppedInASchemaWhileAnotherIsCreatedThereIsRenamed() throws Exception {
+		addShipment(earlier);
+		editEarlier("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = \"shop.shipment\";");
+		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "\"shop.consignment\"");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("Is shop.consignment, a new table, shop.shipment renamed? Then rename it, with "
+				+ "database.existingTableNamed(\"shop.shipment\").renameTo(\"shop.consignment\"), or on PostgreSQL, whose rename takes a name without a schema, with the SQL "
+				+ "ALTER TABLE shop.shipment RENAME TO consignment, and change its columns, rather than drop it and create shop.consignment. Rename its primary key constraint "
+				+ "and support, and its foreign key's index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE shop.consignment RENAME CONSTRAINT "
+				+ "shipment_pk TO consignment_pk, ALTER INDEX shop.shipment_order_id_idx RENAME TO consignment_order_id_idx and ALTER SEQUENCE shop.shipment_seq RENAME TO "
+				+ "consignment_seq, which the column's default follows. Either way, delete this line.");
+	}
+
+	/**
+	 * A new table in another schema moves there too, and takes its constraint
+	 * and indexes with it, but not its sequence, which no column owns.
+	 */
+	@Test
+	void asksWhetherATableDroppedInASchemaWhileAnotherIsCreatedInAnotherIsRenamed() throws Exception {
+		addShipment(earlier);
+		editEarlier("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = \"shop.shipment\";");
+		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "\"stock.consignment\"");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("renameTo(\"stock.consignment\"), or on PostgreSQL, whose rename takes a name "
+				+ "without a schema, with the SQL ALTER TABLE shop.shipment SET SCHEMA stock and ALTER TABLE stock.shipment RENAME TO consignment, and change its columns, "
+				+ "rather than drop it and create stock.consignment. Rename its primary key constraint and support, and its foreign key's index, too, for which Wonder has no "
+				+ "call: on PostgreSQL, with the SQL ALTER TABLE stock.consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER INDEX stock.shipment_order_id_idx "
+				+ "RENAME TO consignment_order_id_idx, ALTER SEQUENCE shop.shipment_seq SET SCHEMA stock and ALTER SEQUENCE stock.shipment_seq RENAME TO consignment_seq, "
+				+ "which the column's default follows. Either way, delete this line.");
 	}
 	/**
 	 * The plugin names the indexes of a join table's foreign keys after the
@@ -790,8 +826,8 @@ class MigrationTest {
 				"\tprivate static void movePrimaryKeySupport(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, Object... primaryKey) throws SQLException {\n",
 				"ERXMigrationColumn column = table._newColumn((String) primaryKey[i], (Integer) primaryKey[i + 1], 0, 0, 0, false, null, null, false);",
 				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
-				"\tprivate static void executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
-				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n").doesNotContain(" dropPrimaryKeySupport(", "renameForeignKeyIndex(", "EORelationship");
+				"\tprivate static boolean executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
+				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n").doesNotContain(" dropPrimaryKeySupport(", "renameForeignKeyIndex(", "EORelationship", "renameTable(");
 		assertCompilesButAtGaps(result);
 
 		FakeDatabase database = new FakeDatabase().table("tag").constraint("tag_pk", "tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
@@ -1074,6 +1110,152 @@ class MigrationTest {
 		run(created(result), database, POSTGRESQL);
 		assertThat(database.getIndexes()).containsExactly(entry("line_item_article_id_idx", "line_item"), entry("line_item_order_id_idx", "line_item"));
 	}
+
+	/**
+	 * Wonder's renameTo gives PostgreSQL's plugin the new name with its schema,
+	 * which PostgreSQL's rename doesn't take, so the migration's own method
+	 * gives it the name alone once that fails, and the calls after it find the
+	 * table under its new name, in its schema, where its constraint and indexes
+	 * are too.
+	 */
+	@Test
+	void renamesATableInItsSchemaAndThenWhatThePluginNamesAfterIt() throws Exception {
+		renameProductTag("shop.product_tag", "shop.product_label");
+		MigrationResult result = generate();
+		assertThat(result.getFindings()).isEmpty();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable productTagTable = database.existingTableNamed(\"shop.product_tag\");",
+				"renameTable(database, productTagTable, \"shop.product_label\");",
+				"renamePrimaryKeyConstraint(database, productTagTable, \"shop.product_tag\", \"product_id\", \"tag_id\");",
+				"movePrimaryKeySupport(database, productTagTable, \"shop.product_tag\", \"product_id\", Types.INTEGER, \"tag_id\", Types.INTEGER);",
+				"renameForeignKeyIndex(database, productTagTable, \"shop.product_tag\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", \"id\");",
+				"renameForeignKeyIndex(database, productTagTable, \"shop.product_tag\", new String[] { \"tag_id\" }, new String[] { \"tag_id\" }, \"tag\", \"id\");");
+		assertThat(created(result).getChanges()).containsExactly("Renames shop.product_tag to shop.product_label.");
+		String content = read(result);
+		assertThat(content).contains(
+				"\t}\n\n\t/**\n\t * Renames a table in its schema, which Wonder's renameTo doesn't do on every database: it gives the\n",
+				"\tprivate static void renameTable(ERXMigrationDatabase database, ERXMigrationTable table, String newName) throws SQLException {\n",
+				"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName))) {\n",
+				"ERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(table._renameToExpressions(name)));\n",
+				"\t\ttable._setName(newName);\n");
+		for (String method : Arrays.asList(" renameTable(ERXMigrationDatabase ", " executeAllOrNone(ERXMigrationDatabase ")) {
+			assertThat(content.split(Pattern.quote(method), -1)).as(method).hasSize(2);
+		}
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = productTags(new FakeDatabase(), "shop.");
+		run(created(result), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "shop.product_label", "tag");
+		assertThat(database.getConstraints()).containsExactly(entry("shop.product_label_pk", "shop.product_label"));
+		assertThat(database.getIndexes()).containsExactly(entry("shop.product_label_product_id_idx", "shop.product_label"), entry("shop.product_label_tag_id_idx", "shop.product_label"));
+	}
+
+	/**
+	 * A database whose rename takes the new name with its schema, as MySQL's
+	 * does, gets it so, first: there the name alone would be a table in the
+	 * current database.
+	 */
+	@Test
+	void renamesATableInItsSchemaWhereTheDatabaseTakesTheSchema() throws Exception {
+		renameProductTag("shop.product_tag", "shop.product_label");
+		FakeDatabase database = productTags(new FakeDatabase(), "shop.").takingTheSchemaInARename();
+		run(created(generate()), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "shop.product_label", "tag");
+	}
+
+	/**
+	 * Where the name alone fails too, as for a table that isn't there, the
+	 * migration fails, as renameTo would.
+	 */
+	@Test
+	void failsToRenameATableInASchemaThatIsNotThere() throws Exception {
+		renameProductTag("shop.product_tag", "shop.product_label");
+		ModelMigration migration = created(generate());
+		assertThatThrownBy(() -> run(migration, new FakeDatabase().table("product").table("tag"), POSTGRESQL)).hasMessageContaining("rename to product_label")
+				.hasRootCauseMessage("ERROR: relation \"shop.product_tag\" does not exist");
+	}
+
+	/**
+	 * A migration renames shop.product_tag, and the next creates another table
+	 * under its old name, in the same schema, with foreign keys from the same
+	 * columns, which the first table's constraint and indexes would be in the
+	 * way of.
+	 */
+	@Test
+	void createsATableInASchemaUnderTheOldNameOfARenamedOne() throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		renameProductTag("shop.product_tag", "shop.product_label");
+		ModelMigration rename = created(generate());
+		editEarlier("Shop.eomodeld/ProductTag.plist", "externalName = \"shop.product_tag\";", "externalName = \"shop.product_label\";");
+		addTagging(resources, "Badge", "shop.product_tag");
+		ModelMigration creation = created(generate());
+		assertThat(creation.getChanges()).containsExactly("Creates shop.product_tag.", "Adds a foreign key from shop.product_tag(product_id) to product(id).",
+				"Adds a foreign key from shop.product_tag(tag_id) to tag(id).");
+
+		FakeDatabase database = productTags(new FakeDatabase(), "shop.");
+		run(rename, database, POSTGRESQL);
+		run(creation, database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("product", "shop.product_label", "shop.product_tag", "tag");
+		assertThat(database.getConstraints()).containsExactly(entry("shop.product_label_pk", "shop.product_label"), entry("shop.product_tag_pk", "shop.product_tag"));
+		assertThat(database.getIndexes()).containsExactly(entry("shop.product_label_product_id_idx", "shop.product_label"), entry("shop.product_label_tag_id_idx", "shop.product_label"),
+				entry("shop.product_tag_product_id_idx", "shop.product_tag"), entry("shop.product_tag_tag_id_idx", "shop.product_tag"));
+	}
+
+	/**
+	 * Wonder has no call that moves a table to another schema on PostgreSQL,
+	 * so the migration leaves a gap that says how, before renameTo, which
+	 * moves it where the database's rename takes a schema, and the calls that
+	 * then find the table under its new name.
+	 */
+	@Test
+	void asksForATableThatMovesToAnotherSchemaToBeMovedByHand() throws Exception {
+		renameProductTag("shop.product_tag", "stock.product_label");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable productTagTable = database.existingTableNamed(\"shop.product_tag\");",
+				"// TODO eogen: shop.product_tag moves to another schema, as stock.product_label, which Wonder's",
+				"// renameTo doesn't do on PostgreSQL, whose rename takes a name without a schema, and keeps a table in",
+				"// its own. The next line moves it where the database's rename takes a schema, as MySQL's does. On",
+				"// PostgreSQL, run the SQL ALTER TABLE shop.product_tag SET SCHEMA stock and ALTER TABLE",
+				"// stock.product_tag RENAME TO product_label instead, and then",
+				"// productTagTable._setName(\"stock.product_label\"). Either way, delete this line.",
+				"EOGEN_GAP;",
+				"productTagTable.renameTo(\"stock.product_label\");",
+				"renamePrimaryKeyConstraint(database, productTagTable, \"shop.product_tag\", \"product_id\", \"tag_id\");",
+				"movePrimaryKeySupport(database, productTagTable, \"shop.product_tag\", \"product_id\", Types.INTEGER, \"tag_id\", Types.INTEGER);",
+				"renameForeignKeyIndex(database, productTagTable, \"shop.product_tag\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", \"id\");",
+				"renameForeignKeyIndex(database, productTagTable, \"shop.product_tag\", new String[] { \"tag_id\" }, new String[] { \"tag_id\" }, \"tag\", \"id\");");
+		assertThat(result.getFindings()).extracting(Finding::getCode, Finding::getObject).containsExactly(tuple(Finding.MIGRATION_GAP, "table shop.product_tag"));
+		assertThat(created(result).getChanges()).containsExactly("Renames shop.product_tag to stock.product_label.");
+		assertThat(read(result)).doesNotContain("renameTable(");
+		assertCompilesButAtGaps(result);
+	}
+
+	/**
+	 * A table that moves into a schema, or out of one, into the one that the
+	 * search path names first, which eogen can't tell, is moved by hand too.
+	 */
+	@Test
+	void asksForATableThatMovesIntoASchemaToBeMovedByHand() throws Exception {
+		renameProductTag("product_tag", "stock.product_tag");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("TODO eogen: product_tag moves to another schema, as stock.product_tag, which "
+				+ "Wonder's renameTo doesn't do on PostgreSQL, whose rename takes a name without a schema, and keeps a table in its own. The next line moves it where the "
+				+ "database's rename takes a schema, as MySQL's does. On PostgreSQL, run the SQL ALTER TABLE product_tag SET SCHEMA stock instead, and then "
+				+ "productTagTable._setName(\"stock.product_tag\"). Either way, delete this line. EOGEN_GAP;");
+	}
+
+	/**
+	 * A table that moves out of a schema goes to the one that PostgreSQL's
+	 * search path names first, which eogen can't tell.
+	 */
+	@Test
+	void asksForATableThatMovesOutOfASchemaToBeMovedByHand() throws Exception {
+		renameProductTag("shop.product_tag", "product_label");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains(
+				"On PostgreSQL, run the SQL ALTER TABLE shop.product_tag SET SCHEMA <schema> and ALTER TABLE <schema>.product_tag RENAME TO product_label instead, and then "
+						+ "productTagTable._setName(\"product_label\").");
+	}
+
 
 	@Test
 	void addsTheForeignKeyOfANewToOneRelationshipOnceItsColumnExists() throws Exception {
@@ -1576,8 +1758,27 @@ class MigrationTest {
 	 * names them, and the tables that they reference.
 	 */
 	private static FakeDatabase productTags(FakeDatabase database) {
-		return database.table("product").table("tag").table("product_tag").constraint("product_tag_pk", "product_tag").index("product_tag_product_id_idx", "product_tag")
-				.index("product_tag_tag_id_idx", "product_tag");
+		return productTags(database, "");
+	}
+
+	/**
+	 * Gives a database the Shop model's product_tag, in a schema, as
+	 * {@link #productTags(FakeDatabase)} does.
+	 *
+	 * @param schema the schema with a full stop, or empty for none
+	 */
+	private static FakeDatabase productTags(FakeDatabase database, String schema) {
+		String table = schema + "product_tag";
+		return database.table("product").table("tag").table(table).constraint(table + "_pk", table).index(table + "_product_id_idx", table).index(table + "_tag_id_idx", table);
+	}
+
+	/**
+	 * Gives the Shop model's ProductTag one table in the earlier version, and
+	 * another now.
+	 */
+	private void renameProductTag(String from, String to) throws IOException {
+		editEarlier("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"" + from + "\";");
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"" + to + "\";");
 	}
 
 	/**

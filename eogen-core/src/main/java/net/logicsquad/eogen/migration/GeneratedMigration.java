@@ -277,8 +277,11 @@ public final class GeneratedMigration {
 	 * {@code movePrimaryKeySupport}, which moves the support to the table's new
 	 * name. One that renames a table with a foreign key has
 	 * {@code renameForeignKeyIndex}, which renames the index that the plugin
-	 * made for the foreign key, where it names the index after the table. Each
-	 * comes with the methods that it calls.
+	 * made for the foreign key, where it names the index after the table. One
+	 * that renames a table in a schema, and keeps it there, has
+	 * {@code renameTable}, which gives the plugin the new name without its
+	 * schema where the database's rename doesn't take one, as PostgreSQL's
+	 * doesn't. Each comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */
