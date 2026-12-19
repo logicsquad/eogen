@@ -22,6 +22,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -638,7 +640,7 @@ class MigrationTest {
 		MigrationResult result = fixture.generator().generateMigrations(options, true);
 		assertThat(result.isWritten()).isFalse();
 		assertThat(result.getFindings()).extracting(Finding::getMessage).containsExactly(
-				"src/main/java/com/example/shop/migrations/Shop1.java: its upgrade method calls renamePrimaryKeyConstraint, but the migration template src/main/templates/ShopMigration.java doesn't write "
+				"src/main/java/com/example/shop/migrations/Shop1.java: its upgrade method calls renameTable, but the migration template src/main/templates/ShopMigration.java doesn't write "
 						+ "$migration.methodLines, which has it.");
 	}
 
@@ -831,7 +833,7 @@ class MigrationTest {
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable tagTable = database.existingTableNamed(\"tag\");",
-				"tagTable.renameTo(\"label\");",
+				"renameTable(database, tagTable, \"label\");",
 				"renamePrimaryKeyConstraint(database, tagTable, \"tag\", \"id\");",
 				"movePrimaryKeySupport(database, tagTable, \"tag\", \"id\", Types.INTEGER);");
 		assertThat(created(result).getChanges()).containsExactly("Renames tag to label.");
@@ -845,7 +847,10 @@ class MigrationTest {
 				"ERXMigrationColumn column = table._newColumn((String) primaryKey[i], (Integer) primaryKey[i + 1], 0, 0, 0, false, null, null, false);",
 				"\tprivate static NSArray<EOEntity> primaryKeyEntityGroup(ERXMigrationTable table, String name, NSArray<ERXMigrationColumn> primaryKey) {\n",
 				"\tprivate static boolean executeAllOrNone(ERXMigrationDatabase database, NSArray<EOSQLExpression> expressions) throws SQLException {\n",
-				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n").doesNotContain(" dropPrimaryKeySupport(", "renameForeignKey(", "EORelationship", "renameTable(");
+				"import java.sql.Types;\n", "import java.util.regex.Matcher;\n", "import java.util.regex.Pattern;\n",
+				"\tprivate static void renameTable(ERXMigrationDatabase database, ERXMigrationTable table, String newName) throws SQLException {\n",
+				"\tprivate static boolean replaceForeignKeys(ERXMigrationDatabase database, String table, String constraint, String newName, NSArray<EOSQLExpression> rename) throws SQLException {\n",
+				"import java.sql.DatabaseMetaData;\n").doesNotContain(" dropPrimaryKeySupport(", "renameForeignKey(", "EORelationship");
 		assertCompilesButAtGaps(result);
 
 		FakeDatabase database = new FakeDatabase().table("tag").constraint("tag_pk", "tag").sequence("tag_seq").nextval("tag.id", "tag_seq");
@@ -869,7 +874,7 @@ class MigrationTest {
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable shipmentItemTable = database.existingTableNamed(\"shipment_item\");",
-				"shipmentItemTable.renameTo(\"consignment_item\");",
+				"renameTable(database, shipmentItemTable, \"consignment_item\");",
 				"renamePrimaryKeyConstraint(database, shipmentItemTable, \"shipment_item\", \"item_id\", \"shipment_id\");",
 				"movePrimaryKeySupport(database, shipmentItemTable, \"shipment_item\", \"item_id\", Types.INTEGER, \"shipment_id\", Types.INTEGER);");
 		assertCompilesButAtGaps(result);
@@ -983,7 +988,7 @@ class MigrationTest {
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable tagTable = database.existingTableNamed(\"tag\");",
-				"tagTable.renameTo(\"label\");",
+				"renameTable(database, tagTable, \"label\");",
 				"renamePrimaryKeyConstraint(database, tagTable, \"tag\", \"id\");",
 				"movePrimaryKeySupport(database, tagTable, \"tag\", \"id\", Types.INTEGER);",
 				"",
@@ -992,7 +997,8 @@ class MigrationTest {
 				"dropPrimaryKeySupport(database, shipmentTable, \"id\");");
 		String content = read(result);
 		for (String method : Arrays.asList(" dropPrimaryKeySupport(ERXMigrationDatabase ", " renamePrimaryKeyConstraint(ERXMigrationDatabase ", " primaryKeyConstraint(ERXMigrationDatabase ",
-				" movePrimaryKeySupport(ERXMigrationDatabase ", " primaryKeyEntityGroup(ERXMigrationTable ", " executeAllOrNone(ERXMigrationDatabase ")) {
+				" movePrimaryKeySupport(ERXMigrationDatabase ", " primaryKeyEntityGroup(ERXMigrationTable ", " renameTable(ERXMigrationDatabase ", " replaceForeignKeys(ERXMigrationDatabase ",
+				" executeAllOrNone(ERXMigrationDatabase ")) {
 			assertThat(content.split(Pattern.quote(method), -1)).as(method).hasSize(2);
 		}
 		assertCompilesButAtGaps(result);
@@ -1018,7 +1024,7 @@ class MigrationTest {
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable productTagTable = database.existingTableNamed(\"product_tag\");",
-				"productTagTable.renameTo(\"product_label\");",
+				"renameTable(database, productTagTable, \"product_label\");",
 				"renamePrimaryKeyConstraint(database, productTagTable, \"product_tag\", \"product_id\", \"tag_id\");",
 				"movePrimaryKeySupport(database, productTagTable, \"product_tag\", \"product_id\", Types.INTEGER, \"tag_id\", Types.INTEGER);",
 				"renameForeignKey(database, productTagTable, \"product_tag\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", new String[] { \"id\" }, \"id\");",
@@ -1123,7 +1129,7 @@ class MigrationTest {
 	 */
 	@Test
 	void createsATableWithForeignKeysUnderTheOldNameOfARenamedOneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
-		createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2("");
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOne("", asOnH2());
 	}
 
 	/**
@@ -1131,10 +1137,24 @@ class MigrationTest {
 	 */
 	@Test
 	void createsATableInASchemaWithForeignKeysUnderTheOldNameOfARenamedOneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
-		createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2("shop.");
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOne("shop.", asOnH2());
 	}
 
-	private void createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2(String schema) throws Exception {
+	/**
+	 * On Derby, which needs that too, but has no statement to rename a
+	 * constraint, the migration drops each foreign key and adds it again.
+	 */
+	@Test
+	void createsATableWithForeignKeysUnderTheOldNameOfARenamedOneWhereNoConstraintIsRenamed() throws Exception {
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOne("", asOnDerby());
+	}
+
+	@Test
+	void createsATableInASchemaWithForeignKeysUnderTheOldNameOfARenamedOneWhereNoConstraintIsRenamed() throws Exception {
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOne("shop.", asOnDerby());
+	}
+
+	private void createsATableWithForeignKeysUnderTheOldNameOfARenamedOne(String schema, FakeDatabase database) throws Exception {
 		Path resources = fixture.resolve("src/main/resources");
 		renameProductTag(schema + "product_tag", schema + "product_label");
 		ModelMigration rename = created(generate());
@@ -1144,7 +1164,8 @@ class MigrationTest {
 		assertThat(creation.getChanges()).containsExactly("Creates " + schema + "product_tag.", "Adds a foreign key from " + schema + "product_tag(product_id) to product(id).",
 				"Adds a foreign key from " + schema + "product_tag(tag_id) to tag(id).");
 
-		FakeDatabase database = productTagsAsOnH2(schema);
+		database.table("product").table("tag").table(schema + "product_tag").foreignKey("product_tag_product_id_id_FK", schema + "product_tag", "(product_id) REFERENCES product (id)")
+				.foreignKey("product_tag_tag_id_id_FK", schema + "product_tag", "(tag_id) REFERENCES tag (id)");
 		run(rename, database, NO_PLUGIN);
 		run(creation, database, NO_PLUGIN);
 		assertThat(database.getTables()).containsExactly("product", schema + "product_label", schema + "product_tag", "tag");
@@ -1160,11 +1181,154 @@ class MigrationTest {
 	@Test
 	void renamesATableWhoseForeignKeysHaveTheNewNamesAlreadyOrNoneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
 		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
-		FakeDatabase database = new FakeDatabase().needingConstraintNamesUniqueInTheSchema().endingTheTransactionWithEachStatement().table("product").table("tag")
-				.table("product_tag").foreignKey("product_label_product_id_id_FK", "product_tag");
+		FakeDatabase database = asOnH2().table("product").table("tag").table("product_tag").foreignKey("product_label_product_id_id_FK", "product_tag");
 		run(created(generate()), database, NO_PLUGIN);
 		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
 		assertThat(database.getForeignKeys()).containsExactly("product_label product_label_product_id_id_FK");
+	}
+
+	/**
+	 * On Derby too: one foreign key has the new name already, and the other is
+	 * there under both names, so that it can't be added under the new one, and
+	 * the drop of the old one is undone.
+	 */
+	@Test
+	void renamesATableWhoseForeignKeysHaveTheNewNamesAlreadyWhereNoConstraintIsRenamed() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").foreignKey("product_label_product_id_id_FK", "product_tag", "(product_id) REFERENCES product (id)")
+				.foreignKey("product_label_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)").foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
+		assertThat(database.getReferences()).containsExactly(entry("product_label product_label_product_id_id_FK", "(product_id) REFERENCES product (id)"),
+				entry("product_label product_label_tag_id_id_FK", "(tag_id) REFERENCES tag (id)"), entry("product_label product_tag_tag_id_id_FK", "(tag_id) REFERENCES tag (id)"));
+	}
+
+	/**
+	 * Derby renames no table that a foreign key references, so the migration
+	 * drops those that do and adds them again, each as it was but for the
+	 * table's name: the model's own, the table's to itself, and another
+	 * model's, in another schema, which the model doesn't know of.
+	 */
+	@Test
+	void renamesATableWithoutTheForeignKeysThatReferenceItWhereTheDatabaseNeedsThat() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").table("audit.entry")
+				.foreignKey("product_tag_product_id_id_FK", "product_tag", "(product_id) REFERENCES product (id)")
+				.foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id) ON DELETE CASCADE")
+				.foreignKey("tag_parent_id_id_FK", "tag", "(parent_id) REFERENCES tag (id)")
+				.foreignKey("entry_tag_id_id_FK", "audit.entry", "(tag_id, tag_name) REFERENCES tag (id, name) ON DELETE SET NULL ON UPDATE RESTRICT");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("audit.entry", "label", "product", "product_tag");
+		assertThat(database.getReferences()).containsExactly(
+				entry("audit.entry entry_tag_id_id_FK", "(tag_id, tag_name) REFERENCES label (id, name) ON DELETE SET NULL ON UPDATE RESTRICT"),
+				entry("label tag_parent_id_id_FK", "(parent_id) REFERENCES label (id) ON DELETE NO ACTION ON UPDATE NO ACTION"),
+				entry("product_tag product_tag_product_id_id_FK", "(product_id) REFERENCES product (id)"),
+				entry("product_tag product_tag_tag_id_id_FK", "(tag_id) REFERENCES label (id) ON DELETE CASCADE ON UPDATE NO ACTION"));
+	}
+
+	/**
+	 * No foreign key of the model references the join table, but another
+	 * model's does, which the model doesn't know of.
+	 */
+	@Test
+	void renamesATableThatOnlyAnotherModelsForeignKeyReferencesWhereTheDatabaseRefusesTo() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").table("note")
+				.foreignKey("note_product_id_id_FK", "note", "(product_id, tag_id) REFERENCES product_tag (product_id, tag_id)");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("note", "product", "product_label", "tag");
+		assertThat(database.getReferences())
+				.containsExactly(entry("note note_product_id_id_FK", "(product_id, tag_id) REFERENCES product_label (product_id, tag_id) ON DELETE NO ACTION ON UPDATE NO ACTION"));
+	}
+
+	/**
+	 * The database's metadata gives the foreign keys of a table in no schema
+	 * with those of a table of its name in another, which aren't the table's,
+	 * so the migration changes none: the rename fails as it would have.
+	 */
+	@Test
+	void failsToRenameATableWhoseForeignKeysItCannotTellFromThoseOfAnotherSchemas() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		ModelMigration migration = created(generate());
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").table("shop.tag").table("shop.label").table("shop.entry")
+				.foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)").foreignKey("entry_tag_id_id_FK", "shop.entry", "(tag_id) REFERENCES shop.tag (id)");
+		Map<String, String> references = new TreeMap<>(database.getReferences());
+		assertThatThrownBy(() -> run(migration, database, NO_PLUGIN))
+				.hasRootCauseMessage("Operation 'RENAME' cannot be performed on object 'tag' because CONSTRAINT 'product_tag product_tag_tag_id_id_FK' is dependent on that object.");
+		assertThat(database.getReferences()).isEqualTo(references);
+	}
+
+	/**
+	 * Nor does it drop the foreign key of a table of the renamed one's name in
+	 * another schema, where the renamed one's has the new name already.
+	 */
+	@Test
+	void leavesTheForeignKeyOfATableOfTheSameNameInAnotherSchema() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").foreignKey("product_label_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)")
+				.table("shop.product_label").foreignKey("product_tag_tag_id_id_FK", "shop.product_label", "(tag_id) REFERENCES tag (id)");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getForeignKeys()).containsExactly("product_label product_label_tag_id_id_FK", "shop.product_label product_tag_tag_id_id_FK");
+	}
+
+	/**
+	 * In a schema, Derby takes neither the new name with the schema nor, with
+	 * a foreign key to the table, the name alone.
+	 */
+	@Test
+	void renamesATableInItsSchemaWithoutTheForeignKeysThatReferenceItWhereTheDatabaseNeedsThat() throws Exception {
+		editEarlier("Shop.eomodeld/Tag.plist", "externalName = tag;", "externalName = \"shop.tag\";");
+		edit("Shop.eomodeld/Tag.plist", "externalName = tag;", "externalName = \"shop.label\";");
+		FakeDatabase database = asOnDerby().table("product").table("shop.tag").table("product_tag").foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES shop.tag (id)");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", "product_tag", "shop.label");
+		assertThat(database.getReferences()).containsExactly(entry("product_tag product_tag_tag_id_id_FK", "(tag_id) REFERENCES shop.label (id) ON DELETE NO ACTION ON UPDATE NO ACTION"));
+	}
+
+	/**
+	 * A migration renames a table and then, since the calls are in the order
+	 * of the new names, the table that its foreign key references, which has
+	 * its old name still when the foreign key gets its new one.
+	 */
+	@Test
+	void renamesBothTablesOfAForeignKeyWhereTheDatabaseRenamesNeitherWithIt() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		edit("Shop.eomodeld/Tag.plist", "externalName = tag;", "externalName = word;");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).filteredOn(line -> line.contains("rename") && !line.contains("Primary")).containsExactly(
+				"renameTable(database, productTagTable, \"product_label\");",
+				"renameForeignKey(database, productTagTable, \"product_tag\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", new String[] { \"id\" }, \"id\");",
+				"renameForeignKey(database, productTagTable, \"product_tag\", new String[] { \"tag_id\" }, new String[] { \"tag_id\" }, \"word\", new String[] { \"id\" }, \"id\");",
+				"renameTable(database, tagTable, \"word\");");
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").foreignKey("product_tag_product_id_id_FK", "product_tag", "(product_id) REFERENCES product (id)")
+				.foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)");
+		run(created(result), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "word");
+		assertThat(database.getReferences()).containsExactly(
+				entry("product_label product_label_product_id_id_FK", "(product_id) REFERENCES product (id) ON DELETE NO ACTION ON UPDATE NO ACTION"),
+				entry("product_label product_label_tag_id_id_FK", "(tag_id) REFERENCES word (id) ON DELETE NO ACTION ON UPDATE NO ACTION"));
+	}
+
+	/**
+	 * Where a statement ends the transaction, a foreign key that was dropped
+	 * couldn't be brought back, and one that is deferrable couldn't be added
+	 * as it was. So the migration fails there as it would have, and leaves the
+	 * foreign key.
+	 */
+	@Test
+	void failsToRenameATableWhoseForeignKeyItCouldLose() throws Exception {
+		renameTag(fixture.resolve("src/main/resources"));
+		ModelMigration migration = created(generate());
+		FakeDatabase committing = asOnDerby().endingTheTransactionWithEachStatement();
+		for (FakeDatabase database : Arrays.asList(committing.foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)"),
+				asOnDerby().foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id) DEFERRABLE INITIALLY DEFERRED"))) {
+			Map<String, String> references = new TreeMap<>(database.getReferences());
+			database.table("product").table("tag").table("product_tag");
+			assertThatThrownBy(() -> run(migration, database, NO_PLUGIN))
+					.hasRootCauseMessage("Operation 'RENAME' cannot be performed on object 'tag' because CONSTRAINT 'product_tag product_tag_tag_id_id_FK' is dependent on that object.");
+			assertThat(database.getTables()).containsExactly("product", "product_tag", "tag");
+			assertThat(database.getReferences()).isEqualTo(references);
+		}
 	}
 
 	/**
@@ -1181,7 +1345,7 @@ class MigrationTest {
 		assertThat(result.getFindings()).isEmpty();
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable orderLineTable = database.existingTableNamed(\"order_line\");",
-				"orderLineTable.renameTo(\"line_item\");",
+				"renameTable(database, orderLineTable, \"line_item\");",
 				"renamePrimaryKeyConstraint(database, orderLineTable, \"order_line\", \"id\");",
 				"movePrimaryKeySupport(database, orderLineTable, \"order_line\", \"id\", Types.INTEGER);",
 				"orderLineTable.existingColumnNamed(\"product_id\").renameTo(\"article_id\");",
@@ -1381,12 +1545,12 @@ class MigrationTest {
 		assertThat(created(result).getChanges()).containsExactly("Renames shop.product_tag to shop.product_label.");
 		String content = read(result);
 		assertThat(content).contains(
-				"\t}\n\n\t/**\n\t * Renames a table in its schema, which Wonder's renameTo doesn't do on every database: it gives the\n",
+				"\t}\n\n\t/**\n\t * Renames a table in its schema, or in none, which Wonder's renameTo doesn't do on every database. It\n",
 				"\tprivate static void renameTable(ERXMigrationDatabase database, ERXMigrationTable table, String newName) throws SQLException {\n",
-				"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName))) {\n",
-				"ERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(table._renameToExpressions(name)));\n",
+				"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName)) && (name.equals(newName) || !executeAllOrNone(database, rename))\n",
+				"ERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(rename));\n",
 				"\t\ttable._setName(newName);\n");
-		for (String method : Arrays.asList(" renameTable(ERXMigrationDatabase ", " executeAllOrNone(ERXMigrationDatabase ")) {
+		for (String method : Arrays.asList(" renameTable(ERXMigrationDatabase ", " replaceForeignKeys(ERXMigrationDatabase ", " executeAllOrNone(ERXMigrationDatabase ")) {
 			assertThat(content.split(Pattern.quote(method), -1)).as(method).hasSize(2);
 		}
 		assertCompilesButAtGaps(result);
@@ -2023,18 +2187,22 @@ class MigrationTest {
 	}
 
 	/**
-	 * Gives a database that needs a constraint's name to be unique in its
-	 * schema, and that ends the transaction with each statement, as H2 does,
-	 * the Shop model's product_tag, in a schema, with the constraints of its
-	 * foreign keys as WebObjects' own plugin, which H2's migrations get, names
-	 * them, and no index for them, and the tables that they reference.
-	 *
-	 * @param schema the schema with a full stop, or empty for none
+	 * Returns a database that needs a constraint's name to be unique in its
+	 * schema, and that ends the transaction with each statement, as H2 does.
+	 * Its migrations get WebObjects' own plugin.
 	 */
-	private static FakeDatabase productTagsAsOnH2(String schema) {
-		String table = schema + "product_tag";
-		return new FakeDatabase().needingConstraintNamesUniqueInTheSchema().endingTheTransactionWithEachStatement().table("product").table("tag").table(table)
-				.foreignKey("product_tag_product_id_id_FK", table).foreignKey("product_tag_tag_id_id_FK", table);
+	private static FakeDatabase asOnH2() {
+		return new FakeDatabase().needingConstraintNamesUniqueInTheSchema().endingTheTransactionWithEachStatement();
+	}
+
+	/**
+	 * Returns a database that needs a constraint's name to be unique in its
+	 * schema, and that renames neither a constraint nor a table that a foreign
+	 * key references, as Derby does. Its plugin names a foreign key's
+	 * constraint as WebObjects' own does.
+	 */
+	private static FakeDatabase asOnDerby() {
+		return new FakeDatabase().needingConstraintNamesUniqueInTheSchema().renamingAsDerbyDoes();
 	}
 
 	/**

@@ -666,21 +666,28 @@ name to be unique in its schema, the old constraints would be in the
 way, as the old indexes would on PostgreSQL. A renamed column at either
 end of a foreign key gets the same, so that a new column can have the
 old name and a foreign key of its own, on PostgreSQL, which needs a
-constraint's name to be unique on its table, and on H2. A table in a
-schema stays there: Wonder's rename gives the plugin the new name with
-its schema, which MySQL's takes, but PostgreSQL's doesn't, so the
-migration's `renameTable` gives it the name without its schema once that
-fails. A table has the columns of every entity that maps it, so that a
-subentity's columns are in its parent's table in single-table
-inheritance, where they allow null, and a partial entity's are in its
-base entity's. A flattened or derived attribute has no column. A foreign
-key comes from a to-one whose joins end at its destination's primary
-key, and not from one that propagates its primary key, whose destination
-has the key back. Column types follow Entity Modeler's own migrations,
-from an attribute's prototype, value class and value type, with their
-mismatches with Wonder's API fixed. Apart from those renames, as for a
-migration written by hand, the SQL comes from the database's EOF plugin
-when the migration runs.
+constraint's name to be unique on its table, and on H2. Derby needs it
+to be unique in its schema too, but can't rename a constraint, so there
+the foreign key is dropped, and added again under the new name. The
+migration's `renameTable` renames the table itself. A table in a schema
+stays there: Wonder's rename gives the plugin the new name with its
+schema, which MySQL's takes, but PostgreSQL's doesn't, so `renameTable`
+gives it the name without its schema once that fails. Derby doesn't
+rename a table that a foreign key references, so there it drops every
+foreign key that does, another model's included, and adds them again
+after the rename. Derby's plugin has no statement to rename a column,
+though, so a migration that renames one fails there. A table has the
+columns of every entity that maps it, so that a subentity's columns are
+in its parent's table in single-table inheritance, where they allow
+null, and a partial entity's are in its base entity's. A flattened or
+derived attribute has no column. A foreign key comes from a to-one whose
+joins end at its destination's primary key, and not from one that
+propagates its primary key, whose destination has the key back. Column
+types follow Entity Modeler's own migrations, from an attribute's
+prototype, value class and value type, with their mismatches with
+Wonder's API fixed. Apart from those renames, as for a migration written
+by hand, the SQL comes from the database's EOF plugin when the migration
+runs.
 
 Where a model change doesn't say what to do, the migration has a gap: a
 `// TODO eogen:` comment that says what to decide, and `EOGEN_GAP`,

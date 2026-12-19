@@ -36,10 +36,11 @@ import net.logicsquad.eogen.migration.Schema.Table;
  * call; and for a table that moves to another schema, which Wonder's rename
  * doesn't do on PostgreSQL. An attribute that keeps its name while its
  * column's changes renames the column, and an entity that keeps its name
- * while its table's changes renames the table, with Wonder's call, or, for a
- * table in a schema, which Wonder's call gives the new name with the schema,
- * with {@link #RENAME_TABLE a method} that gives it the name without, where
- * the database takes only that.
+ * while its table's changes renames the table, with
+ * {@link #RENAME_TABLE a method} that does what Wonder's call does, and more
+ * where that fails: Wonder's gives a table in a schema the new name with the
+ * schema, where some databases take only the name without, and Derby renames
+ * no table that a foreign key references, of this model or another.
  * </p>
  * <p>
  * The calls come in this order: for each table that both versions have, in
@@ -116,8 +117,8 @@ final class MigrationWriter {
 	static final String RENAME_FOREIGN_KEY = "renameForeignKey";
 
 	/**
-	 * The name of the method, which a migration that renames a table in a
-	 * schema, and keeps it there, has, that renames the table.
+	 * The name of the method, which a migration that renames a table, and keeps
+	 * it in its schema, has, that renames the table.
 	 */
 	static final String RENAME_TABLE = "renameTable";
 
@@ -128,34 +129,43 @@ final class MigrationWriter {
 
 	/**
 	 * The classes that {@link #RENAME_TABLE_METHOD} uses, with
+	 * {@link #REPLACE_FOREIGN_KEYS_METHOD} and
 	 * {@link #EXECUTE_ALL_OR_NONE_METHOD}, which it calls.
 	 */
-	private static final List<String> RENAME_TABLE_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
-			"com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray", "com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities",
-			"er.extensions.migration.ERXMigrationTable"));
+	private static final List<String> RENAME_TABLE_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.DatabaseMetaData", "java.sql.ResultSet",
+			"java.sql.SQLException", "java.sql.Savepoint", "java.util.Map", "java.util.TreeMap", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray",
+			"com.webobjects.foundation.NSMutableArray", "com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities", "er.extensions.migration.ERXMigrationTable"));
 
 	/**
-	 * The method that renames a table in its schema, indented for a class,
-	 * after an empty line. Wonder's {@code renameTo} gives the database's
-	 * plugin the new name as it is, with its schema, which MySQL's and H2's
-	 * renames take, but PostgreSQL's and Derby's don't: they take a name
-	 * without a schema, and keep the table in its own. MySQL's would take that
-	 * as a name in the current database, so the method gives the plugin the new
-	 * name as {@code renameTo} does first, in a savepoint, and only if that
-	 * fails the name without its schema.
+	 * The method that renames a table in its schema, or in none, indented for a
+	 * class, after an empty line. Wonder's {@code renameTo} gives the
+	 * database's plugin the new name as it is, with its schema, which MySQL's
+	 * and H2's renames take, but PostgreSQL's and Derby's don't: they take a
+	 * name without a schema, and keep the table in its own. MySQL's would take
+	 * that as a name in the current database, so the method gives the plugin
+	 * the new name as {@code renameTo} does first, in a savepoint, and only if
+	 * that fails the name without its schema. Derby renames no table that a
+	 * foreign key references, which may be another model's, so that the writer
+	 * can't tell, so only if that fails too does the method rename it without
+	 * them. The last try, whose failure fails the migration, is the plugin's
+	 * statement alone, so that the failure is its own.
 	 */
 	private static final List<String> RENAME_TABLE_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
 			"\t/**",
-			"\t * Renames a table in its schema, which Wonder's renameTo doesn't do on every database: it gives the",
-			"\t * database's plugin the new name with the schema, which MySQL's rename takes, but PostgreSQL's doesn't,",
-			"\t * taking a name without one, in the table's own. So the plugin's statement runs with the new name as it",
-			"\t * is, and only if that fails with the name alone, which MySQL's would take as in the current database.",
+			"\t * Renames a table in its schema, or in none, which Wonder's renameTo doesn't do on every database. It",
+			"\t * gives the database's plugin the new name with the schema, which MySQL's rename takes, but PostgreSQL's",
+			"\t * doesn't, taking a name without one, in the table's own. So the plugin's statement runs with the new",
+			"\t * name as it is, and only if that fails with the name alone, which MySQL's would take as in the current",
+			"\t * database. Derby renames no table that a foreign key references, so only if that fails too does the",
+			"\t * statement run without them.",
 			"\t */",
 			"\tprivate static void " + RENAME_TABLE + "(ERXMigrationDatabase database, ERXMigrationTable table, String newName) throws SQLException {",
-			"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName))) {",
-			"\t\t\tString name = newName.substring(newName.lastIndexOf('.') + 1);",
-			"\t\t\tERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(table._renameToExpressions(name)));",
+			"\t\tString name = newName.substring(newName.lastIndexOf('.') + 1);",
+			"\t\tNSArray<EOSQLExpression> rename = table._renameToExpressions(name);",
+			"\t\tif (!executeAllOrNone(database, table._renameToExpressions(newName)) && (name.equals(newName) || !executeAllOrNone(database, rename))",
+			"\t\t\t\t&& !replaceForeignKeys(database, table.name(), null, name, rename)) {",
+			"\t\t\tERXJDBCUtilities.executeUpdateScript(database.adaptorChannel(), ERXMigrationDatabase._stringsForExpressions(rename));",
 			"\t\t}",
 			"\t\ttable._setName(newName);",
 			"\t}"));
@@ -286,10 +296,12 @@ final class MigrationWriter {
 
 	/**
 	 * The classes that {@link #RENAME_FOREIGN_KEY_METHOD} uses, with
+	 * {@link #REPLACE_FOREIGN_KEYS_METHOD} and
 	 * {@link #EXECUTE_ALL_OR_NONE_METHOD}, which it calls.
 	 */
-	private static final List<String> RENAME_FOREIGN_KEY_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.SQLException", "java.sql.Savepoint",
-			"java.util.regex.Matcher", "java.util.regex.Pattern", "com.webobjects.eoaccess.EORelationship", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray",
+	private static final List<String> RENAME_FOREIGN_KEY_IMPORTS = Collections.unmodifiableList(Arrays.asList("java.sql.Connection", "java.sql.DatabaseMetaData", "java.sql.ResultSet",
+			"java.sql.SQLException", "java.sql.Savepoint", "java.util.Map", "java.util.TreeMap", "java.util.regex.Matcher", "java.util.regex.Pattern",
+			"com.webobjects.eoaccess.EORelationship", "com.webobjects.eoaccess.EOSQLExpression", "com.webobjects.foundation.NSArray", "com.webobjects.foundation.NSMutableArray",
 			"com.webobjects.jdbcadaptor.JDBCContext", "er.extensions.jdbc.ERXJDBCUtilities", "er.extensions.migration.ERXMigrationColumn", "er.extensions.migration.ERXMigrationTable"));
 
 	/**
@@ -307,7 +319,9 @@ final class MigrationWriter {
 	 * that add the foreign key, which it gives for a relationship that the
 	 * method builds as {@code addForeignKey} does. The new names are those that
 	 * the plugin would give them now, after the table's and the columns' names
-	 * in the model now.
+	 * in the model now. Derby needs a constraint's name to be unique in its
+	 * schema too, but has no statement to rename one, so there the method
+	 * drops the foreign key and adds it again.
 	 */
 	private static final List<String> RENAME_FOREIGN_KEY_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
@@ -317,17 +331,19 @@ final class MigrationWriter {
 			"\t * later under an old name can have a foreign key of its own. Wonder has no call for it, so the SQL is",
 			"\t * ALTER TABLE's RENAME CONSTRAINT and ALTER INDEX's RENAME TO, with the names that the plugin writes:",
 			"\t * after the old names of the table and of the columns at each end, and after their names now. A",
-			"\t * database whose constraint or index has the new name already, or that has no such constraint, index",
-			"\t * or statement, keeps it as it is.",
+			"\t * database that can't rename a constraint, as Derby can't, gets the foreign key again under the new",
+			"\t * name. One whose constraint or index has the new name already, or that has no such constraint or",
+			"\t * index, or no statement for an index, stays as it is.",
 			"\t */",
 			"\tprivate static void " + RENAME_FOREIGN_KEY + "(ERXMigrationDatabase database, ERXMigrationTable table, String oldName, String[] oldColumns, String[] columns,",
 			"\t\t\tString destinationTable, String[] oldDestinationColumns, String... destinationColumns) throws SQLException {",
 			"\t\tString constraint = \"ALTER\\\\s+TABLE\\\\s+(\\\\S+)\\\\s+ADD\\\\s+CONSTRAINT\\\\s+(\\\\S+)\\\\s+FOREIGN\\\\s+KEY\";",
 			"\t\tMatcher oldConstraint = foreignKeyStatement(database, table, oldName, oldColumns, destinationTable, oldDestinationColumns, constraint);",
 			"\t\tMatcher newConstraint = foreignKeyStatement(database, table, table.name(), columns, destinationTable, destinationColumns, constraint);",
-			"\t\tif (oldConstraint != null && newConstraint != null && !oldConstraint.group(2).equals(newConstraint.group(2))) {",
-			"\t\t\texecuteAllOrNone(database, new NSArray<EOSQLExpression>(database.synchronizationFactory()._expressionForString(\"ALTER TABLE \" + newConstraint.group(1)",
-			"\t\t\t\t\t+ \" RENAME CONSTRAINT \" + oldConstraint.group(2) + \" TO \" + newConstraint.group(2))));",
+			"\t\tif (oldConstraint != null && newConstraint != null && !oldConstraint.group(2).equals(newConstraint.group(2))",
+			"\t\t\t\t&& !executeAllOrNone(database, new NSArray<EOSQLExpression>(database.synchronizationFactory()._expressionForString(\"ALTER TABLE \" + newConstraint.group(1)",
+			"\t\t\t\t\t\t+ \" RENAME CONSTRAINT \" + oldConstraint.group(2) + \" TO \" + newConstraint.group(2))))) {",
+			"\t\t\treplaceForeignKeys(database, newConstraint.group(1), oldConstraint.group(2), newConstraint.group(2), new NSArray<EOSQLExpression>());",
 			"\t\t}",
 			"\t\tString index = \"CREATE\\\\s+INDEX\\\\s+(\\\\S+)\\\\s+ON\\\\s+([^\\\\s(]+)\";",
 			"\t\tMatcher oldIndex = foreignKeyStatement(database, table, oldName, oldColumns, destinationTable, oldDestinationColumns, index);",
@@ -370,6 +386,95 @@ final class MigrationWriter {
 			"\t}"));
 
 	/**
+	 * The method that {@link #RENAME_TABLE_METHOD} and
+	 * {@link #RENAME_FOREIGN_KEY_METHOD} call once a rename fails, indented for
+	 * a class, after an empty line. Derby renames neither a table that a
+	 * foreign key references nor a constraint, but takes both once the foreign
+	 * keys are dropped. The database's own metadata gives them, so that those
+	 * of other models' tables are there too, each with the tables at each end
+	 * under the names they have by then, its columns and its rules. PostgreSQL
+	 * and H2 rename both, so a rename that fails there has another cause, which
+	 * this leaves alone: there is no foreign key of the old name, or the
+	 * statements fail too and are undone. Where a statement ends the
+	 * transaction, as on MySQL, they couldn't be undone, and a foreign key
+	 * could be lost, so there it does nothing. Nor does it where a foreign key
+	 * is deferrable, which it has no statement for, or where the table has no
+	 * schema in its name and the metadata gives foreign keys of tables of that
+	 * name in two, only one of which is the table.
+	 */
+	private static final List<String> REPLACE_FOREIGN_KEYS_METHOD = Collections.unmodifiableList(Arrays.asList(
+			"",
+			"\t/**",
+			"\t * Drops foreign keys, runs a rename, and adds them again as they were, for a database such as Derby,",
+			"\t * which can't rename a table that a foreign key references, or a constraint. They are those that",
+			"\t * reference the table, which then has the new name, or the table's own under a constraint's name, which",
+			"\t * then has the new name. Returns false, with nothing changed, if there are none, if one fails, or if a",
+			"\t * failure couldn't be undone, as on MySQL, whose statements of this kind end the transaction.",
+			"\t */",
+			"\tprivate static boolean replaceForeignKeys(ERXMigrationDatabase database, String table, String constraint, String newName, NSArray<EOSQLExpression> rename) throws SQLException {",
+			"\t\tConnection connection = ((JDBCContext) database.adaptorChannel().adaptorContext()).connection();",
+			"\t\tDatabaseMetaData metaData = connection.getMetaData();",
+			"\t\tif (connection.getAutoCommit() || !metaData.supportsSavepoints() || metaData.dataDefinitionCausesTransactionCommit()) {",
+			"\t\t\treturn false;",
+			"\t\t}",
+			"\t\tString stored = metaData.storesUpperCaseIdentifiers() ? table.toUpperCase() : metaData.storesLowerCaseIdentifiers() ? table.toLowerCase() : table;",
+			"\t\tString schema = stored.contains(\".\") ? stored.substring(0, stored.lastIndexOf('.')) : null;",
+			"\t\tString name = stored.substring(stored.lastIndexOf('.') + 1);",
+			"\t\tString quote = metaData.getIdentifierQuoteString();",
+			"\t\t// In the order of the metadata's importedKeyCascade and the rest.",
+			"\t\tString[] rules = { \"CASCADE\", \"RESTRICT\", \"SET NULL\", \"NO ACTION\", \"SET DEFAULT\" };",
+			"\t\t// The schema that the table is in. The metadata gives the tables of its name in every one, if it has none.",
+			"\t\tString ownSchema = null;",
+			"\t\t// Each foreign key's drop, the start of its addition, its columns, the table it references, that",
+			"\t\t// table's columns and its rules, by its drop. There is a row for each of its columns, in their order.",
+			"\t\tMap<String, String[]> foreignKeys = new TreeMap<String, String[]>();",
+			"\t\tResultSet row = constraint == null ? metaData.getExportedKeys(null, schema, name) : metaData.getImportedKeys(null, schema, name);",
+			"\t\ttry {",
+			"\t\t\twhile (row.next()) {",
+			"\t\t\t\tif (constraint != null && !constraint.equalsIgnoreCase(row.getString(\"FK_NAME\"))) {",
+			"\t\t\t\t\tcontinue;",
+			"\t\t\t\t}",
+			"\t\t\t\tString rowSchema = String.valueOf(row.getString(constraint == null ? \"PKTABLE_SCHEM\" : \"FKTABLE_SCHEM\"));",
+			"\t\t\t\tif (ownSchema != null && !ownSchema.equals(rowSchema) || row.getInt(\"DEFERRABILITY\") != DatabaseMetaData.importedKeyNotDeferrable) {",
+			"\t\t\t\t\treturn false;",
+			"\t\t\t\t}",
+			"\t\t\t\townSchema = rowSchema;",
+			"\t\t\t\tString sourceSchema = row.getString(\"FKTABLE_SCHEM\") == null ? \"\" : quote + row.getString(\"FKTABLE_SCHEM\") + quote + \".\";",
+			"\t\t\t\tString destinationSchema = row.getString(\"PKTABLE_SCHEM\") == null ? \"\" : quote + row.getString(\"PKTABLE_SCHEM\") + quote + \".\";",
+			"\t\t\t\tString source = constraint == null ? sourceSchema + quote + row.getString(\"FKTABLE_NAME\") + quote : table;",
+			"\t\t\t\tString destination = destinationSchema + quote + row.getString(\"PKTABLE_NAME\") + quote;",
+			"\t\t\t\tString foreignKey = quote + row.getString(\"FK_NAME\") + quote;",
+			"\t\t\t\tString drop = \"ALTER TABLE \" + source + \" DROP CONSTRAINT \" + foreignKey;",
+			"\t\t\t\tString[] parts = foreignKeys.get(drop);",
+			"\t\t\t\tif (parts == null) {",
+			"\t\t\t\t\tString newDestination = constraint == null ? destinationSchema + newName : destination;",
+			"\t\t\t\t\t// A table can reference itself.",
+			"\t\t\t\t\tString newSource = source.equals(destination) ? newDestination : source;",
+			"\t\t\t\t\tparts = new String[] { \"ALTER TABLE \" + newSource + \" ADD CONSTRAINT \" + (constraint == null ? foreignKey : newName) + \" FOREIGN KEY (\", \"\",",
+			"\t\t\t\t\t\t\t\") REFERENCES \" + newDestination + \" (\", \"\", \") ON DELETE \" + rules[row.getInt(\"DELETE_RULE\")] + \" ON UPDATE \" + rules[row.getInt(\"UPDATE_RULE\")] };",
+			"\t\t\t\t\tforeignKeys.put(drop, parts);",
+			"\t\t\t\t}",
+			"\t\t\t\tparts[1] += (parts[1].length() == 0 ? \"\" : \", \") + quote + row.getString(\"FKCOLUMN_NAME\") + quote;",
+			"\t\t\t\tparts[3] += (parts[3].length() == 0 ? \"\" : \", \") + quote + row.getString(\"PKCOLUMN_NAME\") + quote;",
+			"\t\t\t}",
+			"\t\t} finally {",
+			"\t\t\trow.close();",
+			"\t\t}",
+			"\t\tif (foreignKeys.isEmpty()) {",
+			"\t\t\treturn false;",
+			"\t\t}",
+			"\t\tNSMutableArray<EOSQLExpression> expressions = new NSMutableArray<EOSQLExpression>();",
+			"\t\tfor (String drop : foreignKeys.keySet()) {",
+			"\t\t\texpressions.addObject(database.synchronizationFactory()._expressionForString(drop));",
+			"\t\t}",
+			"\t\texpressions.addObjectsFromArray(rename);",
+			"\t\tfor (String[] parts : foreignKeys.values()) {",
+			"\t\t\texpressions.addObject(database.synchronizationFactory()._expressionForString(parts[0] + parts[1] + parts[2] + parts[3] + parts[4]));",
+			"\t\t}",
+			"\t\treturn executeAllOrNone(database, expressions);",
+			"\t}"));
+
+	/**
 	 * The method that {@link #DROP_PRIMARY_KEY_SUPPORT_METHOD},
 	 * {@link #RENAME_PRIMARY_KEY_CONSTRAINT_METHOD} and
 	 * {@link #MOVE_PRIMARY_KEY_SUPPORT_METHOD} call to give the database's
@@ -402,8 +507,8 @@ final class MigrationWriter {
 	 * in the transaction, hence the savepoint. On a database whose statements
 	 * of this kind end the transaction, such as H2, the savepoint is gone once
 	 * one has failed, and rolling back to it fails too, which matters as
-	 * little. It returns false if one failed, for {@link #RENAME_TABLE_METHOD},
-	 * which then tries another.
+	 * little. It returns false if one failed, for {@link #RENAME_TABLE_METHOD}
+	 * and {@link #RENAME_FOREIGN_KEY_METHOD}, which then try another.
 	 */
 	private static final List<String> EXECUTE_ALL_OR_NONE_METHOD = Collections.unmodifiableList(Arrays.asList(
 			"",
@@ -544,9 +649,9 @@ final class MigrationWriter {
 	private boolean renamesForeignKeys;
 
 	/**
-	 * Whether a call renames a table in its schema.
+	 * Whether a call renames a table that stays in its schema, or in none.
 	 */
-	private boolean renamesTablesInSchemas;
+	private boolean renamesTables;
 
 	/**
 	 * The earlier version's tables that an entity renamed, and the names they
@@ -595,14 +700,14 @@ final class MigrationWriter {
 	/**
 	 * Returns the lines of the methods that the method's body calls, each
 	 * indented for a class, after an empty line, or empty: the one that renames
-	 * a table in its schema, the one that drops a dropped table's primary key
-	 * support, the one that renames a renamed table's primary key constraint,
-	 * the one that moves its support, the one that renames a foreign key's
-	 * constraint and index, and those that they call.
+	 * a table, the one that drops a dropped table's primary key support, the
+	 * one that renames a renamed table's primary key constraint, the one that
+	 * moves its support, the one that renames a foreign key's constraint and
+	 * index, and those that they call.
 	 */
 	List<String> getMethodLines() {
 		List<String> methods = new ArrayList<>();
-		if (renamesTablesInSchemas) {
+		if (renamesTables) {
 			methods.addAll(RENAME_TABLE_METHOD);
 		}
 		if (dropsPrimaryKeySupport) {
@@ -620,6 +725,9 @@ final class MigrationWriter {
 		if (renamesForeignKeys) {
 			methods.addAll(RENAME_FOREIGN_KEY_METHOD);
 		}
+		if (renamesTables || renamesForeignKeys) {
+			methods.addAll(REPLACE_FOREIGN_KEYS_METHOD);
+		}
 		if (!methods.isEmpty()) {
 			methods.addAll(EXECUTE_ALL_OR_NONE_METHOD);
 		}
@@ -632,7 +740,7 @@ final class MigrationWriter {
 	 */
 	List<String> getMethods() {
 		List<String> methods = new ArrayList<>();
-		if (renamesTablesInSchemas) {
+		if (renamesTables) {
 			methods.add(RENAME_TABLE);
 		}
 		if (dropsPrimaryKeySupport) {
@@ -1370,13 +1478,13 @@ final class MigrationWriter {
 	}
 
 	/**
-	 * Writes the rename of a table, by its variable: with Wonder's
-	 * {@code renameTo} for a table in no schema, with
+	 * Writes the rename of a table, by its variable: with
 	 * {@link #RENAME_TABLE the migration's own method} for one that stays in
-	 * its schema, and with {@code renameTo} after a gap for one that moves to
-	 * another schema, or into or out of one, which no call does on PostgreSQL:
-	 * {@code renameTo} gives its rename a name with a schema, which it doesn't
-	 * take, or one without, which keeps the table in its own.
+	 * its schema, or in none, and with Wonder's {@code renameTo} after a gap
+	 * for one that moves to another schema, or into or out of one, which no
+	 * call does on PostgreSQL: {@code renameTo} gives its rename a name with a
+	 * schema, which it doesn't take, or one without, which keeps the table in
+	 * its own.
 	 *
 	 * @param variable the table's variable
 	 * @param oldName the table's old name
@@ -1384,13 +1492,9 @@ final class MigrationWriter {
 	 */
 	private void renameTable(String variable, String oldName, String newName) {
 		if (Schema.key(schemaOf(oldName)).equals(Schema.key(schemaOf(newName)))) {
-			if (schemaOf(oldName).isEmpty()) {
-				statement(variable + ".renameTo(" + literal(newName) + ");");
-			} else {
-				statement(RENAME_TABLE + "(database, " + variable + ", " + literal(newName) + ");");
-				renamesTablesInSchemas = true;
-				imports.addAll(RENAME_TABLE_IMPORTS);
-			}
+			statement(RENAME_TABLE + "(database, " + variable + ", " + literal(newName) + ");");
+			renamesTables = true;
+			imports.addAll(RENAME_TABLE_IMPORTS);
 			return;
 		}
 		gap(newName, "table " + oldName, oldName + " moves to another schema, as " + newName + ", which Wonder's renameTo doesn't do on PostgreSQL, whose rename takes a name without a schema, "

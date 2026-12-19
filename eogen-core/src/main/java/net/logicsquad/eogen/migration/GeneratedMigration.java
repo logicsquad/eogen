@@ -278,10 +278,12 @@ public final class GeneratedMigration {
 	 * name. One that renames a table with a foreign key, or a column at either
 	 * end of one, has {@code renameForeignKey}, which renames the foreign key's
 	 * constraint and the index that the plugin made for it, where it names them
-	 * after the table and the columns. One that renames a table in a schema,
-	 * and keeps it there, has {@code renameTable}, which gives the plugin the
-	 * new name without its schema where the database's rename doesn't take one,
-	 * as PostgreSQL's doesn't. Each comes with the methods that it calls.
+	 * after the table and the columns. One that renames a table, and keeps it
+	 * in its schema, has {@code renameTable}, which gives the plugin the new
+	 * name without its schema where the database's rename doesn't take one, as
+	 * PostgreSQL's doesn't, and drops the foreign keys that reference the
+	 * table, and adds them again, where the database needs that, as Derby
+	 * does. Each comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */

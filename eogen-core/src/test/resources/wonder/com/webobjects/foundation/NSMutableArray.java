@@ -20,6 +20,12 @@ public class NSMutableArray<T> extends NSArray<T> {
 		_objects.add(object);
 	}
 
+	public void addObjectsFromArray(NSArray<? extends T> otherArray) {
+		if (otherArray != null) {
+			_objects.addAll(otherArray._objects);
+		}
+	}
+
 	public boolean removeObject(Object object) {
 		return _objects.remove(object);
 	}
