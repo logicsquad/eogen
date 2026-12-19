@@ -6,10 +6,15 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,9 +27,10 @@ import java.util.regex.Pattern;
 /**
  * A database that keeps only the names of its tables, sequences, indexes and
  * named constraints with an index, as a primary key's has, which share their
- * names, the table of each index and constraint, the names of its foreign
- * keys' constraints, each on its table, and the sequence that each column's
- * default draws from, for a migration to run on, and that fails as
+ * names, the table of each index and constraint, its foreign keys, each with
+ * its constraint's name on its table, its columns and what they reference, and
+ * the sequence that each column's default draws from, for a migration to run
+ * on, and that fails as
  * PostgreSQL does: a statement that creates what exists, or drops, alters or
  * uses what doesn't, fails, and then so does every statement of the
  * transaction, until it rolls back to a savepoint set before the one that
@@ -49,10 +55,14 @@ import java.util.regex.Pattern;
  * fails for an earlier one, but a savepoint set before it is no longer valid.
  * </p>
  * <p>
+ * Or, {@link #renamingAsDerbyDoes() if asked}, as Derby does: no table that a
+ * foreign key references is renamed, its own included, and no constraint is.
+ * </p>
+ * <p>
  * It knows the statements that the stubs of Wonder's API run to create, rename
  * and drop a table and its primary key support, and to add a foreign key, and
- * those that a migration runs to rename a constraint and an index, and no
- * others.
+ * those that a migration runs to rename a constraint and an index, and to drop
+ * a constraint, and no others. Its metadata gives its foreign keys.
  * </p>
  */
 final class FakeDatabase {
@@ -75,9 +85,16 @@ final class FakeDatabase {
 	private static final Pattern CREATE_INDEX = Pattern.compile("CREATE INDEX (\\S+) ON ([^\\s(]+)\\s*\\(.*\\)", Pattern.CASE_INSENSITIVE);
 
 	/**
-	 * The table that a foreign key's constraint references.
+	 * What a foreign key is: its columns, the table that it references, that
+	 * table's columns, and the rest, such as its rules.
 	 */
-	private static final Pattern REFERENCES = Pattern.compile("\\sREFERENCES\\s+(\\S+)", Pattern.CASE_INSENSITIVE);
+	private static final Pattern FOREIGN_KEY = Pattern.compile("\\(([^)]*)\\)\\s*REFERENCES\\s+([^\\s(]+)\\s*\\(([^)]*)\\)\\s*(.*)", Pattern.CASE_INSENSITIVE);
+
+	/**
+	 * The rules of a foreign key, in the order of the metadata's
+	 * {@code importedKeyCascade} and the rest.
+	 */
+	private static final List<String> RULES = Collections.unmodifiableList(Arrays.asList("CASCADE", "RESTRICT", "SET NULL", "NO ACTION", "SET DEFAULT"));
 
 	/**
 	 * A savepoint, with the tables, sequences and defaults as they were at it.
@@ -93,7 +110,7 @@ final class FakeDatabase {
 
 		private final Map<String, String> indexes;
 
-		private final Set<String> foreignKeys;
+		private final Map<String, String> foreignKeys;
 
 		private final int transaction;
 
@@ -103,7 +120,7 @@ final class FakeDatabase {
 			this.defaults = new TreeMap<>(database.defaults);
 			this.constraints = new TreeMap<>(database.constraints);
 			this.indexes = new TreeMap<>(database.indexes);
-			this.foreignKeys = new TreeSet<>(database.foreignKeys);
+			this.foreignKeys = new TreeMap<>(database.foreignKeys);
 			this.transaction = database.transaction;
 		}
 
@@ -139,9 +156,10 @@ final class FakeDatabase {
 	private final Map<String, String> indexes = new TreeMap<>();
 
 	/**
-	 * The constraint of each foreign key, as its table, a space and its name.
+	 * What each foreign key is, as {@link #FOREIGN_KEY} has it, or empty if
+	 * the test doesn't say, by its constraint: its table, a space and its name.
 	 */
-	private final Set<String> foreignKeys = new TreeSet<>();
+	private final Map<String, String> foreignKeys = new TreeMap<>();
 
 	private final List<String> statements = new ArrayList<>();
 
@@ -152,6 +170,8 @@ final class FakeDatabase {
 	private boolean takesTheSchemaInARename;
 
 	private boolean needsConstraintNamesUniqueInTheSchema;
+
+	private boolean renamesAsDerbyDoes;
 
 	/**
 	 * How many transactions have ended.
@@ -197,7 +217,17 @@ final class FakeDatabase {
 	 * had.
 	 */
 	FakeDatabase foreignKey(String name, String table) {
-		foreignKeys.add(table + " " + name);
+		return foreignKey(name, table, "");
+	}
+
+	/**
+	 * Gives a table a foreign key, as if an earlier migration had.
+	 *
+	 * @param foreignKey what it is, as a statement that adds it has it after
+	 *        {@code FOREIGN KEY}: {@code (tag_id) REFERENCES tag (id)}
+	 */
+	FakeDatabase foreignKey(String name, String table, String foreignKey) {
+		foreignKeys.put(table + " " + name, foreignKey);
 		return this;
 	}
 
@@ -234,6 +264,15 @@ final class FakeDatabase {
 	 */
 	FakeDatabase needingConstraintNamesUniqueInTheSchema() {
 		needsConstraintNamesUniqueInTheSchema = true;
+		return this;
+	}
+
+	/**
+	 * Makes it refuse to rename a table that a foreign key references, and have
+	 * no statement to rename a constraint, as Derby does.
+	 */
+	FakeDatabase renamingAsDerbyDoes() {
+		renamesAsDerbyDoes = true;
 		return this;
 	}
 
@@ -279,6 +318,15 @@ final class FakeDatabase {
 	 * its name.
 	 */
 	Set<String> getForeignKeys() {
+		return foreignKeys.keySet();
+	}
+
+	/**
+	 * Returns what each foreign key is, as a statement that adds it has it
+	 * after {@code FOREIGN KEY}, or empty if the test didn't say, by its
+	 * constraint, as {@link #getForeignKeys()} has it.
+	 */
+	Map<String, String> getReferences() {
 		return foreignKeys;
 	}
 
@@ -306,10 +354,22 @@ final class FakeDatabase {
 			return false;
 		case "getMetaData":
 			return proxy(DatabaseMetaData.class, (metaDataMethod, metaDataArguments) -> {
-				if (metaDataMethod.getName().equals("supportsSavepoints")) {
+				switch (metaDataMethod.getName()) {
+				case "supportsSavepoints":
 					return true;
+				case "dataDefinitionCausesTransactionCommit":
+					return endsWithEachStatement;
+				case "storesUpperCaseIdentifiers":
+				case "storesLowerCaseIdentifiers":
+					return false;
+				case "getIdentifierQuoteString":
+					return "\"";
+				case "getExportedKeys":
+				case "getImportedKeys":
+					return foreignKeys((String) metaDataArguments[1], (String) metaDataArguments[2], metaDataMethod.getName().equals("getExportedKeys"));
+				default:
+					throw new UnsupportedOperationException(metaDataMethod.toString());
 				}
-				throw new UnsupportedOperationException(metaDataMethod.toString());
 			});
 		case "createStatement":
 			return proxy(Statement.class, (statementMethod, statementArguments) -> {
@@ -346,7 +406,7 @@ final class FakeDatabase {
 			indexes.clear();
 			indexes.putAll(saved.indexes);
 			foreignKeys.clear();
-			foreignKeys.addAll(saved.foreignKeys);
+			foreignKeys.putAll(saved.foreignKeys);
 			aborted = false;
 			return null;
 		default:
@@ -354,10 +414,87 @@ final class FakeDatabase {
 		}
 	}
 
-	private int execute(String sql) throws SQLException {
+	/**
+	 * Returns a row for each column of the foreign keys that reference a table,
+	 * or that it has: the table in a schema, or, if that is {@code null}, every
+	 * table of the name.
+	 */
+	private ResultSet foreignKeys(String schema, String table, boolean exported) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		for (Map.Entry<String, String> entry : foreignKeys.entrySet()) {
+			int space = entry.getKey().indexOf(' ');
+			String source = entry.getKey().substring(0, space);
+			Matcher matcher = FOREIGN_KEY.matcher(entry.getValue());
+			if (!matcher.matches()) {
+				continue;
+			}
+			String own = exported ? matcher.group(2) : source;
+			if (!own.equals(schema + "." + table) && !(schema == null && own.equals(schema(own) + table))) {
+				continue;
+			}
+			String[] columns = matcher.group(1).split("\\s*,\\s*");
+			String[] destinationColumns = matcher.group(3).split("\\s*,\\s*");
+			for (int i = 0; i < columns.length; i++) {
+				Map<String, Object> row = new HashMap<>();
+				putTable(row, "FKTABLE", source);
+				putTable(row, "PKTABLE", matcher.group(2));
+				row.put("FKCOLUMN_NAME", columns[i]);
+				row.put("PKCOLUMN_NAME", destinationColumns[i]);
+				row.put("FK_NAME", entry.getKey().substring(space + 1));
+				row.put("DELETE_RULE", rule("DELETE", matcher.group(4)));
+				row.put("UPDATE_RULE", rule("UPDATE", matcher.group(4)));
+				row.put("DEFERRABILITY", matcher.group(4).contains("DEFERRABLE") ? DatabaseMetaData.importedKeyInitiallyDeferred : DatabaseMetaData.importedKeyNotDeferrable);
+				rows.add(row);
+			}
+		}
+		Iterator<Map<String, Object>> iterator = rows.iterator();
+		Map<String, Object> current = new HashMap<>();
+		return proxy(ResultSet.class, (method, arguments) -> {
+			switch (method.getName()) {
+			case "next":
+				current.clear();
+				if (iterator.hasNext()) {
+					current.putAll(iterator.next());
+				}
+				return !current.isEmpty();
+			case "getString":
+			case "getInt":
+				if (!current.containsKey(arguments[0])) {
+					throw new SQLException("Column '" + arguments[0] + "' not found.", "S0022");
+				}
+				return current.get(arguments[0]);
+			case "close":
+				return null;
+			default:
+				throw new UnsupportedOperationException(method.toString());
+			}
+		});
+	}
+
+	private static void putTable(Map<String, Object> row, String prefix, String table) {
+		row.put(prefix + "_SCHEM", schema(table).isEmpty() ? null : table.substring(0, table.lastIndexOf('.')));
+		row.put(prefix + "_NAME", table.substring(table.lastIndexOf('.') + 1));
+	}
+
+	/**
+	 * Returns the metadata's number for a foreign key's rule, from what
+	 * follows what it references.
+	 */
+	private static int rule(String kind, String rules) {
+		for (String rule : RULES) {
+			if (rules.contains("ON " + kind + " " + rule)) {
+				return RULES.indexOf(rule);
+			}
+		}
+		return DatabaseMetaData.importedKeyNoAction;
+	}
+
+	private int execute(String statement) throws SQLException {
 		if (aborted) {
 			throw aborted();
 		}
+		// It folds no names, so a quoted name is the same as one that isn't.
+		String sql = statement.replace("\"", "");
 		String[] words = sql.trim().split("\\s+");
 		String kind = words.length < 3 ? "" : (words[0] + " " + words[1]).toUpperCase(Locale.ROOT);
 		String name = words.length < 3 ? "" : words[2];
@@ -374,7 +511,7 @@ final class FakeDatabase {
 				defaults.keySet().removeIf(column -> column.startsWith(name + "."));
 				constraints.values().removeIf(name::equals);
 				indexes.values().removeIf(name::equals);
-				foreignKeys.removeIf(foreignKey -> foreignKey.startsWith(name + " "));
+				foreignKeys.keySet().removeIf(foreignKey -> foreignKey.startsWith(name + " "));
 				break;
 			case "CREATE SEQUENCE":
 				create(sequences, name);
@@ -416,7 +553,7 @@ final class FakeDatabase {
 				transaction++;
 			}
 		}
-		statements.add(sql);
+		statements.add(statement);
 		return 0;
 	}
 
@@ -451,16 +588,25 @@ final class FakeDatabase {
 
 	/**
 	 * Runs a statement that alters a table: its rename, which takes the
-	 * defaults of its columns, its constraints and its indexes with it, the
-	 * rename of one of its constraints, the default of a column, a foreign key,
-	 * which needs the table it references, another named constraint, or
-	 * another change, such as an unnamed primary key, that only needs the
-	 * table.
+	 * defaults of its columns, its constraints and its indexes with it, and
+	 * which the foreign keys that reference it follow, the rename or the drop
+	 * of one of its constraints, the default of a column, a foreign key, which
+	 * needs the table it references, another named constraint, or another
+	 * change, such as an unnamed primary key, that only needs the table.
 	 */
 	private void alter(String sql, String[] words, String name) throws SQLException {
 		exists(tables, name);
 		if (words.length == 6 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("TO")) {
 			String newName = takesTheSchemaInARename ? words[5] : schema(name) + unqualified(words[5]);
+			for (Map.Entry<String, String> foreignKey : foreignKeys.entrySet()) {
+				Matcher matcher = FOREIGN_KEY.matcher(foreignKey.getValue());
+				if (matcher.matches() && matcher.group(2).equals(name)) {
+					if (renamesAsDerbyDoes) {
+						throw new SQLException("Operation 'RENAME' cannot be performed on object '" + name + "' because CONSTRAINT '" + foreignKey.getKey() + "' is dependent on that object.", "X0Y25");
+					}
+					foreignKey.setValue(foreignKey.getValue().substring(0, matcher.start(2)) + newName + foreignKey.getValue().substring(matcher.end(2)));
+				}
+			}
 			create(tables, newName);
 			tables.remove(name);
 			for (String column : new ArrayList<>(defaults.keySet())) {
@@ -470,20 +616,21 @@ final class FakeDatabase {
 			}
 			constraints.replaceAll((constraint, table) -> table.equals(name) ? newName : table);
 			indexes.replaceAll((index, table) -> table.equals(name) ? newName : table);
-			for (String foreignKey : new ArrayList<>(foreignKeys)) {
+			for (String foreignKey : new ArrayList<>(foreignKeys.keySet())) {
 				if (foreignKey.startsWith(name + " ")) {
-					foreignKeys.remove(foreignKey);
-					foreignKeys.add(newName + foreignKey.substring(name.length()));
+					foreignKeys.put(newName + foreignKey.substring(name.length()), foreignKeys.remove(foreignKey));
 				}
 			}
 			return;
 		}
 		if (words.length == 8 && words[3].equalsIgnoreCase("RENAME") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("TO")) {
-			if (foreignKeys.contains(name + " " + words[5])) {
+			if (renamesAsDerbyDoes) {
+				throw new SQLException("Syntax error: Encountered \"RENAME\" at line 1, column " + (sql.indexOf("RENAME") + 1) + ".", "42X01");
+			}
+			if (foreignKeys.containsKey(name + " " + words[5])) {
 				String newForeignKey = name + " " + unqualified(words[7]);
 				foreignKeyUnused(newForeignKey);
-				foreignKeys.remove(name + " " + words[5]);
-				foreignKeys.add(newForeignKey);
+				foreignKeys.put(newForeignKey, foreignKeys.remove(name + " " + words[5]));
 				return;
 			}
 			if (!name.equals(constraints.get(schema(name) + words[5]))) {
@@ -494,15 +641,21 @@ final class FakeDatabase {
 			constraints.put(newConstraint, constraints.remove(schema(name) + words[5]));
 			return;
 		}
+		if (words.length == 6 && words[3].equalsIgnoreCase("DROP") && words[4].equalsIgnoreCase("CONSTRAINT")) {
+			if (foreignKeys.remove(name + " " + words[5]) == null && !constraints.remove(schema(name) + words[5], name)) {
+				throw new SQLException("ERROR: constraint \"" + words[5] + "\" of relation \"" + name + "\" does not exist", "42704");
+			}
+			return;
+		}
 		if (words.length > 6 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT") && words[6].equalsIgnoreCase("FOREIGN")) {
-			Matcher references = REFERENCES.matcher(sql);
-			if (!references.find()) {
+			Matcher matcher = FOREIGN_KEY.matcher(sql);
+			if (!matcher.find()) {
 				throw new SQLException("ERROR: syntax error at end of input", "42601");
 			}
-			exists(tables, references.group(1));
+			exists(tables, matcher.group(2));
 			String foreignKey = name + " " + unqualified(words[5]);
 			foreignKeyUnused(foreignKey);
-			foreignKeys.add(foreignKey);
+			foreignKeys.put(foreignKey, matcher.group());
 			return;
 		}
 		if (words.length > 5 && words[3].equalsIgnoreCase("ADD") && words[4].equalsIgnoreCase("CONSTRAINT")) {
@@ -539,12 +692,12 @@ final class FakeDatabase {
 		String table = foreignKey.substring(0, space);
 		String name = foreignKey.substring(space + 1);
 		if (!needsConstraintNamesUniqueInTheSchema) {
-			if (foreignKeys.contains(foreignKey)) {
+			if (foreignKeys.containsKey(foreignKey)) {
 				throw new SQLException("ERROR: constraint \"" + name + "\" for relation \"" + table + "\" already exists", "42710");
 			}
 			return;
 		}
-		for (String other : foreignKeys) {
+		for (String other : foreignKeys.keySet()) {
 			int otherSpace = other.indexOf(' ');
 			if (other.substring(otherSpace + 1).equals(name) && schema(other.substring(0, otherSpace)).equals(schema(table))) {
 				throw new SQLException("Constraint \"" + name.toUpperCase(Locale.ROOT) + "\" already exists", "90045");
