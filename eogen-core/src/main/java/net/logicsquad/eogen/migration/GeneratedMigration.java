@@ -268,8 +268,9 @@ public final class GeneratedMigration {
 
 	/**
 	 * Returns the lines of the methods that the {@code upgrade} method's lines
-	 * call, each indented with a tab, after an empty line, for the class's body
-	 * to end with, or empty. A migration that drops a table has
+	 * call, or that a gap in them offers calls to, each indented with a tab,
+	 * after an empty line, for the class's body to end with, or empty. A
+	 * migration that drops a table has
 	 * {@code dropPrimaryKeySupport}, which drops what the table's primary key
 	 * needed, such as its sequence on PostgreSQL, and one that renames a table
 	 * with a primary key has {@code renamePrimaryKeyConstraint}, which renames
@@ -283,7 +284,8 @@ public final class GeneratedMigration {
 	 * name without its schema where the database's rename doesn't take one, as
 	 * PostgreSQL's doesn't, and drops the foreign keys that reference the
 	 * table, and adds them again, where the database needs that, as Derby
-	 * does. Each comes with the methods that it calls.
+	 * does. One with a gap for what may be such a rename has the same. Each
+	 * comes with the methods that it calls.
 	 *
 	 * @return lines
 	 */

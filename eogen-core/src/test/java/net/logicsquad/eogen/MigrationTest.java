@@ -205,13 +205,30 @@ class MigrationTest {
 		assertThat(upgrade(result)).containsExactly(
 				"ERXMigrationTable orderTable = database.existingTableNamed(\"shop_order\");",
 				"orderTable.newLargeStringColumn(\"remarks\", ALLOWS_NULL);",
-				"// TODO eogen: Is remarks, a new column in shop_order, note renamed? Then rename it, with",
-				"// orderTable.existingColumnNamed(\"note\").renameTo(\"remarks\"), rather than delete it and add remarks.",
+				"// TODO eogen: Is remarks, a new column in shop_order, note renamed? Then replace the lines that add",
+				"// remarks and delete note with:",
+				"// orderTable.existingColumnNamed(\"note\").renameTo(\"remarks\");",
 				"// Either way, delete this line.",
 				"EOGEN_GAP;",
 				"orderTable.existingColumnNamed(\"note\").delete();");
 		assertThat(result.getFindings()).extracting(Finding::getObject).containsExactly("column note");
 		assertCompilesButAtGaps(result);
+	}
+
+	/**
+	 * Of several new columns, the gap has a placeholder for the name of the one
+	 * that it is, in no quotes, so that the call doesn't compile without it.
+	 */
+	@Test
+	void asksWhichOfSeveralNewColumnsADroppedOneIsRenamed() throws Exception {
+		edit(ORDER, "{columnName = note; name = note; prototypeName = longText; }",
+				"{allowsNull = Y; columnName = hint; name = hint; prototypeName = longText; }, \n        {allowsNull = Y; columnName = remarks; name = remarks; prototypeName = longText; }");
+		edit(ORDER, "lines, note, placed", "lines, placed, remarks");
+		assertThat(upgrade(generate())).containsSubsequence(
+				"// TODO eogen: Is one of hint, remarks, new columns in shop_order, note renamed? Then, with its new",
+				"// name for <new>, replace the lines that add it and delete note with:",
+				"// orderTable.existingColumnNamed(\"note\").renameTo(<new>);",
+				"// Either way, delete this line.");
 	}
 
 	@Test
@@ -486,12 +503,9 @@ class MigrationTest {
 	}
 
 	/**
-	 * Wonder renames the table alone, but PostgreSQL's plugin names the primary
-	 * key constraint, and the constraint and index of the foreign key, after
-	 * the table, and looks for the sequence by the table's name, and makes
-	 * another if it finds none. WebObjects' own, which H2's migrations get,
-	 * names the foreign key's constraint after the table too, which H2 needs
-	 * to be unique in the schema.
+	 * The gap offers the calls that a rename would be, which are for the lines
+	 * that create the new table, and have its variable, and the migration has
+	 * the methods that they call.
 	 */
 	@Test
 	void asksWhetherATableDroppedWhileAnotherIsCreatedIsRenamed() throws Exception {
@@ -504,16 +518,15 @@ class MigrationTest {
 				"consignmentTable.create();",
 				"consignmentTable.setPrimaryKey(\"id\");",
 				"",
-				"// TODO eogen: Is consignment, a new table, shipment renamed? Then rename it, with",
-				"// database.existingTableNamed(\"shipment\").renameTo(\"consignment\"), and change its columns, rather",
-				"// than drop it and create consignment. Rename its primary key constraint and support, and its foreign",
-				"// key's constraint and index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER",
-				"// TABLE consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE consignment RENAME",
-				"// CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX shipment_order_id_idx",
-				"// RENAME TO consignment_order_id_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which",
-				"// the column's default follows. On H2, which needs a constraint's name to be unique in its schema,",
-				"// the same SQL renames the foreign key's constraint, so that a new table under the old name can have",
-				"// its own. Either way, delete this line.",
+				"// TODO eogen: Is consignment, a new table, shipment renamed? Then delete the lines that drop",
+				"// shipment, and those that drop or add a foreign key, from it or to it, that stays, change its",
+				"// columns, and replace the lines that create consignment with these calls:",
+				"// ERXMigrationTable consignmentTable = database.existingTableNamed(\"shipment\");",
+				"// renameTable(database, consignmentTable, \"consignment\");",
+				"// renamePrimaryKeyConstraint(database, consignmentTable, \"shipment\", \"id\");",
+				"// movePrimaryKeySupport(database, consignmentTable, \"shipment\", \"id\", Types.INTEGER);",
+				"// renameForeignKey(database, consignmentTable, \"shipment\", new String[] { \"order_id\" }, new String[] { \"order_id\" }, \"shop_order\", new String[] { \"id\" }, \"id\");",
+				"// Either way, delete this line, and any method that nothing calls.",
 				"EOGEN_GAP;",
 				"ERXMigrationTable shipmentTable = database.existingTableNamed(\"shipment\");",
 				"shipmentTable.drop();",
@@ -523,89 +536,241 @@ class MigrationTest {
 	}
 
 	/**
-	 * A join table has no sequence on PostgreSQL to rename, but has a primary
-	 * key constraint.
+	 * Once the gap is filled in, the migration compiles, and leaves what one
+	 * that eogen wrote for a rename does, on each database: on PostgreSQL, the
+	 * table's constraints, index and sequence, on H2 the foreign key's
+	 * constraint, and on Derby, which renames neither that nor a table that a
+	 * foreign key references, the foreign keys.
 	 */
 	@Test
-	void asksWhetherAJoinTableIsRenamedWithItsConstraintButNoSupport() throws Exception {
-		addShipmentItem(earlier);
-		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint too, for which "
-				+ "Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT shipment_item_pk TO consignment_pk. Either way, delete this line.")
-				.doesNotContain("SEQUENCE", "support");
+	void renamesATableAsEogenWouldOnceTheGapIsFilledIn() throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		addShipment(earlier);
+		addModelEntity(resources, "Consignment", "consignment");
+		ModelMigration filled = fillIn(generate(), "consignmentTable", "shipmentTable");
+		removeModelEntity(resources, "Consignment");
+		addShipment(resources);
+		edit("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = consignment;");
+		ModelMigration renamed = created(generate());
+		assertThat(renamed.getChanges()).containsExactly("Renames shipment to consignment.");
+		for (ModelMigration migration : Arrays.asList(renamed, filled)) {
+			FakeDatabase postgresql = new FakeDatabase().table("shop_order").table("shipment").constraint("shipment_pk", "shipment").sequence("shipment_seq").nextval("shipment.id", "shipment_seq")
+					.foreignKey("shipment_order_id_id_fk", "shipment").index("shipment_order_id_idx", "shipment");
+			run(migration, postgresql, POSTGRESQL);
+			assertThat(postgresql.getTables()).containsExactly("consignment", "shop_order");
+			assertThat(postgresql.getConstraints()).containsExactly(entry("consignment_pk", "consignment"));
+			assertThat(postgresql.getSequences()).containsExactly("consignment_seq");
+			assertThat(postgresql.getDefaults()).containsExactly(entry("consignment.id", "consignment_seq"));
+			assertThat(postgresql.getForeignKeys()).containsExactly("consignment consignment_order_id_id_fk");
+			assertThat(postgresql.getIndexes()).containsExactly(entry("consignment_order_id_idx", "consignment"));
+			for (FakeDatabase database : Arrays.asList(asOnH2(), asOnDerby())) {
+				database.table("shop_order").table("shipment").foreignKey("shipment_order_id_id_FK", "shipment", "(order_id) REFERENCES shop_order (id)").table("note")
+						.foreignKey("note_shipment_id_id_FK", "note", "(shipment_id) REFERENCES shipment (id)");
+				run(migration, database, NO_PLUGIN);
+				assertThat(database.getTables()).containsExactly("consignment", "note", "shop_order");
+				assertThat(database.getForeignKeys()).containsExactly("consignment consignment_order_id_id_FK", "note note_shipment_id_id_FK");
+				assertThat(database.getReferences().get("note note_shipment_id_id_FK")).startsWith("(shipment_id) REFERENCES consignment (id)");
+			}
+		}
 	}
 
 	/**
-	 * In a schema, the SQL that renames the table, its constraints, its index
-	 * and its sequence by hand on PostgreSQL gives each new name without the
-	 * schema, as PostgreSQL takes it, and the index's old name with it, since
-	 * the search path may not name the schema.
+	 * An entity and its table are both renamed, and another table's foreign key
+	 * references it, which the migration would drop and add. The gap says to
+	 * take those lines out too, since the foreign key stays.
+	 */
+	@Test
+	void asksWhetherATableThatAForeignKeyReferencesIsRenamed() throws Exception {
+		Path model = fixture.resolve("src/main/resources/Shop.eomodeld");
+		replace(model.resolve("index.eomodeld"), "{className = \"com.example.shop.Tag\"; name = Tag; }", "{className = \"com.example.shop.Label\"; name = Label; }");
+		replace(model.resolve("Tag.plist"), "className = \"com.example.shop.Tag\";", "className = \"com.example.shop.Label\";");
+		replace(model.resolve("Tag.plist"), "externalName = tag;", "externalName = label;");
+		replace(model.resolve("Tag.plist"), "name = Tag;", "name = Label;");
+		Files.move(model.resolve("Tag.plist"), model.resolve("Label.plist"));
+		replace(model.resolve("ProductTag.plist"), "destination = Tag;", "destination = Label;");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsExactly(
+				"ERXMigrationTable productTagTable = database.existingTableNamed(\"product_tag\");",
+				"// TODO eogen: Wonder has no call to drop the foreign key from product_tag(tag_id) to tag(id). Drop it",
+				"// with SQL, or delete this line if the database has none, or drops it with its column.",
+				"EOGEN_GAP;",
+				"",
+				"ERXMigrationTable labelTable = database.newTableNamed(\"label\");",
+				"labelTable.newIntegerColumn(\"id\", NOT_NULL);",
+				"labelTable.newStringColumn(\"name\", 100, NOT_NULL);",
+				"labelTable.create();",
+				"labelTable.setPrimaryKey(\"id\");",
+				"",
+				"productTagTable.addForeignKey(\"tag_id\", \"label\", \"id\");",
+				"",
+				"// TODO eogen: Is label, a new table, tag renamed? Then delete the lines that drop tag, and those that",
+				"// drop or add a foreign key, from it or to it, that stays, change its columns, and replace the lines",
+				"// that create label with these calls:",
+				"// ERXMigrationTable labelTable = database.existingTableNamed(\"tag\");",
+				"// renameTable(database, labelTable, \"label\");",
+				"// renamePrimaryKeyConstraint(database, labelTable, \"tag\", \"id\");",
+				"// movePrimaryKeySupport(database, labelTable, \"tag\", \"id\", Types.INTEGER);",
+				"// Either way, delete this line, and any method that nothing calls.",
+				"EOGEN_GAP;",
+				"ERXMigrationTable tagTable = database.existingTableNamed(\"tag\");",
+				"tagTable.drop();",
+				"dropPrimaryKeySupport(database, tagTable, \"id\");");
+		assertCompilesButAtGaps(result);
+
+		FakeDatabase database = asOnDerby().table("product").table("tag").table("product_tag").foreignKey("product_tag_tag_id_id_FK", "product_tag", "(tag_id) REFERENCES tag (id)");
+		run(fillIn(result, "labelTable", "tagTable", "productTagTable.addForeignKey"), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("label", "product", "product_tag");
+		assertThat(database.getReferences()).containsExactly(entry("product_tag product_tag_tag_id_id_FK", "(tag_id) REFERENCES label (id) ON DELETE NO ACTION ON UPDATE NO ACTION"));
+	}
+
+	/**
+	 * Of several new tables, the calls have a placeholder for the name of the
+	 * one that it is, in no quotes, so that they don't compile without it, and
+	 * the dropped table's own variable. Its foreign key to itself goes with it.
+	 */
+	@Test
+	void asksWhichOfSeveralNewTablesADroppedOneIsRenamed() throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		addShipment(earlier);
+		editEarlier("Shop.eomodeld/Shipment.plist", "destination = Order;", "destination = Shipment;");
+		addModelEntity(resources, "Consignment", "consignment");
+		replace(resources.resolve("Shop.eomodeld/index.eomodeld"), "name = Consignment; }, \n", "name = Consignment; }, \n        {className = \"com.example.shop.Parcel\"; name = Parcel; }, \n");
+		Path consignment = resources.resolve("Shop.eomodeld/Consignment.plist");
+		Files.write(resources.resolve("Shop.eomodeld/Parcel.plist"),
+				new String(Files.readAllBytes(consignment), StandardCharsets.UTF_8).replace("Consignment", "Parcel").replace("consignment", "parcel").getBytes(StandardCharsets.UTF_8));
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsSubsequence(
+				"// TODO eogen: Is one of consignment, parcel, new tables, shipment renamed? Then delete the lines that",
+				"// drop shipment, and those that drop or add a foreign key, from it or to it, that stays, change its",
+				"// columns, and replace the lines that create it with these calls, with its new name for <new>:",
+				"// ERXMigrationTable shipmentTable = database.existingTableNamed(\"shipment\");",
+				"// renameTable(database, shipmentTable, <new>);",
+				"// renamePrimaryKeyConstraint(database, shipmentTable, \"shipment\", \"id\");",
+				"// movePrimaryKeySupport(database, shipmentTable, \"shipment\", \"id\", Types.INTEGER);",
+				"// renameForeignKey(database, shipmentTable, \"shipment\", new String[] { \"order_id\" }, new String[] { \"order_id\" }, <new>, new String[] { \"id\" }, \"id\");",
+				"// Either way, delete this line, and any method that nothing calls.");
+		assertCompilesButAtGaps(result);
+
+		// In a schema, one of them may be in another.
+		editEarlier("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = \"shop.shipment\";");
+		replace(consignment, "externalName = consignment;", "externalName = \"shop.consignment\";");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("with its new name for <new>. renameTable keeps it in its schema, so if it moves to another, replace that "
+				+ "with renameTo, where the database's rename takes a schema, as MySQL's does, or on PostgreSQL with the SQL ALTER TABLE shop.shipment SET SCHEMA <schema> and ALTER TABLE "
+				+ "<schema>.shipment RENAME TO <new>, and then shipmentTable._setName(<schema>.<new>): ERXMigrationTable ", "renameTable(database, shipmentTable, <new>);");
+	}
+
+	/**
+	 * A join table has no sequence on PostgreSQL to move, which the method
+	 * leaves as it is. Nothing references it, and it has no foreign key, so the
+	 * gap has nothing to say of one.
+	 */
+	@Test
+	void asksWhetherATableWithNoForeignKeysIsRenamed() throws Exception {
+		addShipmentItem(earlier);
+		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsSubsequence(
+				"// TODO eogen: Is consignment, a new table, shipment_item renamed? Then delete the lines that drop",
+				"// shipment_item, change its columns, and replace the lines that create consignment with these calls:",
+				"// ERXMigrationTable consignmentTable = database.existingTableNamed(\"shipment_item\");",
+				"// renameTable(database, consignmentTable, \"consignment\");",
+				"// renamePrimaryKeyConstraint(database, consignmentTable, \"shipment_item\", \"item_id\", \"shipment_id\");",
+				"// movePrimaryKeySupport(database, consignmentTable, \"shipment_item\", \"item_id\", Types.INTEGER, \"shipment_id\", Types.INTEGER);",
+				"// Either way, delete this line, and any method that nothing calls.");
+		assertThat(read(result)).doesNotContain("renameForeignKey(");
+	}
+
+	/**
+	 * In a schema, the calls have the names with it, and the methods that they
+	 * call give the database the new one without it where it needs that.
 	 */
 	@Test
 	void asksWhetherATableDroppedInASchemaWhileAnotherIsCreatedThereIsRenamed() throws Exception {
 		addShipment(earlier);
 		editEarlier("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = \"shop.shipment\";");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "\"shop.consignment\"");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("Is shop.consignment, a new table, shop.shipment renamed? Then rename it, with "
-				+ "database.existingTableNamed(\"shop.shipment\").renameTo(\"shop.consignment\"), or on PostgreSQL, whose rename takes a name without a schema, with the SQL "
-				+ "ALTER TABLE shop.shipment RENAME TO consignment, and change its columns, rather than drop it and create shop.consignment. Rename its primary key constraint "
-				+ "and support, and its foreign key's constraint and index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE shop.consignment RENAME "
-				+ "CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE shop.consignment RENAME CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX "
-				+ "shop.shipment_order_id_idx RENAME TO consignment_order_id_idx and ALTER SEQUENCE shop.shipment_seq RENAME TO consignment_seq, which the column's default "
-				+ "follows. "
-				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign key's constraint, so that a new table under the old name can have its own. Either way, delete this line.");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsSubsequence(
+				"// its columns, and replace the lines that create shop.consignment with these calls:",
+				"// ERXMigrationTable consignmentTable = database.existingTableNamed(\"shop.shipment\");",
+				"// renameTable(database, consignmentTable, \"shop.consignment\");",
+				"// renamePrimaryKeyConstraint(database, consignmentTable, \"shop.shipment\", \"id\");",
+				"// movePrimaryKeySupport(database, consignmentTable, \"shop.shipment\", \"id\", Types.INTEGER);",
+				"// renameForeignKey(database, consignmentTable, \"shop.shipment\", new String[] { \"order_id\" }, new String[] { \"order_id\" }, \"shop_order\", new String[] { \"id\" }, \"id\");");
+
+		FakeDatabase database = new FakeDatabase().table("shop_order").table("shop.shipment").constraint("shop.shipment_pk", "shop.shipment").sequence("shop.shipment_seq")
+				.nextval("shop.shipment.id", "shop.shipment_seq").foreignKey("shipment_order_id_id_fk", "shop.shipment").index("shop.shipment_order_id_idx", "shop.shipment");
+		run(fillIn(result, "consignmentTable", "shipmentTable"), database, POSTGRESQL);
+		assertThat(database.getTables()).containsExactly("shop.consignment", "shop_order");
+		assertThat(database.getConstraints()).containsExactly(entry("shop.consignment_pk", "shop.consignment"));
+		assertThat(database.getSequences()).containsExactly("shop.consignment_seq");
+		assertThat(database.getForeignKeys()).containsExactly("shop.consignment consignment_order_id_id_fk");
+		assertThat(database.getIndexes()).containsExactly(entry("shop.consignment_order_id_idx", "shop.consignment"));
 	}
 
 	/**
-	 * A new table in another schema moves there too, and takes its constraint
-	 * and indexes with it, but not its sequence, which no column owns.
+	 * A new table in another schema moves there too, which renameTable doesn't
+	 * do, so the calls have Wonder's renameTo, and the gap the SQL that
+	 * PostgreSQL needs instead. The other calls are for either.
 	 */
 	@Test
 	void asksWhetherATableDroppedInASchemaWhileAnotherIsCreatedInAnotherIsRenamed() throws Exception {
 		addShipment(earlier);
 		editEarlier("Shop.eomodeld/Shipment.plist", "externalName = shipment;", "externalName = \"shop.shipment\";");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "\"stock.consignment\"");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("renameTo(\"stock.consignment\"), or on PostgreSQL, whose rename takes a name "
-				+ "without a schema, with the SQL ALTER TABLE shop.shipment SET SCHEMA stock and ALTER TABLE stock.shipment RENAME TO consignment, and change its columns, "
-				+ "rather than drop it and create stock.consignment. Rename its primary key constraint and support, and its foreign key's constraint and index, too, for which "
-				+ "Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE stock.consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE stock.consignment "
-				+ "RENAME CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX stock.shipment_order_id_idx RENAME TO consignment_order_id_idx, ALTER "
-				+ "SEQUENCE shop.shipment_seq SET SCHEMA stock and ALTER SEQUENCE stock.shipment_seq RENAME TO consignment_seq, which the column's default follows. "
-				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign key's constraint, so that a new table under the old name can have its own. Either way, "
-				+ "delete this line.");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsSubsequence(
+				"// ERXMigrationTable consignmentTable = database.existingTableNamed(\"shop.shipment\");",
+				"// consignmentTable.renameTo(\"stock.consignment\");",
+				"// renamePrimaryKeyConstraint(database, consignmentTable, \"shop.shipment\", \"id\");");
+		assertThat(String.join(" ", upgrade(result)).replace(" // ", " ")).contains("replace the lines that create stock.consignment with these calls. On PostgreSQL, whose rename takes a name "
+				+ "without a schema, and keeps a table in its own, replace renameTo with the SQL ALTER TABLE shop.shipment SET SCHEMA stock and ALTER TABLE stock.shipment RENAME TO consignment, "
+				+ "and then consignmentTable._setName(\"stock.consignment\"): ERXMigrationTable ");
+		assertThat(read(result)).doesNotContain("renameTable(");
+		assertCompilesButAtGaps(result);
 	}
+
 	/**
-	 * The plugin names the constraints and indexes of a join table's foreign
-	 * keys after the table too.
+	 * A join table's gap has a call for each of its foreign keys.
 	 */
 	@Test
-	void asksWhetherAJoinTableIsRenamedWithTheConstraintsAndIndexesOfItsForeignKeys() throws Exception {
+	void asksWhetherAJoinTableIsRenamedWithItsForeignKeys() throws Exception {
 		addTagging(earlier, "Labelling", "labelling");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint, and its foreign keys' "
-				+ "constraints and indexes, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT labelling_pk TO consignment_pk, "
-				+ "ALTER TABLE consignment RENAME CONSTRAINT labelling_product_id_id_fk TO consignment_product_id_id_fk, ALTER INDEX labelling_product_id_idx RENAME TO "
-				+ "consignment_product_id_idx, ALTER TABLE consignment RENAME CONSTRAINT labelling_tag_id_id_fk TO consignment_tag_id_id_fk and ALTER INDEX labelling_tag_id_idx "
-				+ "RENAME TO consignment_tag_id_idx. "
-				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign keys' constraints, so that a new table under the old name can have its own. Either way, delete this line.");
+		assertThat(upgrade(generate())).containsSubsequence(
+				"// renameForeignKey(database, consignmentTable, \"labelling\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", new String[] { \"id\" }, \"id\");",
+				"// renameForeignKey(database, consignmentTable, \"labelling\", new String[] { \"tag_id\" }, new String[] { \"tag_id\" }, \"tag\", new String[] { \"id\" }, \"id\");",
+				"// Either way, delete this line, and any method that nothing calls.");
+
+		// A column that the same migration renames in a table that one references has its new name by then.
+		edit("Shop.eomodeld/Product.plist", "columnName = id;", "columnName = \"product_key\";");
+		assertThat(upgrade(generate())).containsSubsequence("productTable.existingColumnNamed(\"id\").renameTo(\"product_key\");",
+				"// renameForeignKey(database, consignmentTable, \"labelling\", new String[] { \"product_id\" }, new String[] { \"product_id\" }, \"product\", new String[] { \"id\" }, \"product_key\");");
 	}
 
 	/**
 	 * Of a table that the earlier version only kept, eogen knows no more than
-	 * its name, so the gap names what PostgreSQL's plugin would have named
-	 * after the table, the constraints and indexes of its foreign keys among
-	 * them, if it has any.
+	 * its name, so the calls have placeholders for its keys, in no quotes, so
+	 * that they don't compile without them.
 	 */
 	@Test
-	void asksWhetherAKeptTableIsRenamedWithWhatThePluginNamesAfterIt() throws Exception {
+	void asksWhetherAKeptTableIsRenamedWithItsKeysLeftOut() throws Exception {
 		keep(earlier, "shipment");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint and support, and the "
-				+ "constraint and index of each of its foreign keys, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT "
-				+ "shipment_pk TO consignment_pk, ALTER TABLE consignment RENAME CONSTRAINT shipment_<source>_<destination>_fk TO consignment_<source>_<destination>_fk, ALTER "
-				+ "INDEX shipment_<columns>_idx RENAME TO consignment_<columns>_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the column's default "
-				+ "follows. "
-				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign keys' constraints, so that a new table under the old name can have its own. Either way, delete this line.");
+		MigrationResult result = generate();
+		assertThat(upgrade(result)).containsSubsequence(
+				"// TODO eogen: Is consignment, a new table, shipment renamed? Then delete the lines that drop",
+				"// shipment, and those that drop or add a foreign key, from it or to it, that stays, change its",
+				"// columns, and replace the lines that create consignment with these calls. The earlier version only",
+				"// kept shipment, so eogen can't tell its keys: put them in place of <key> and the rest, and leave out",
+				"// the calls for any that it doesn't have:",
+				"// ERXMigrationTable consignmentTable = database.existingTableNamed(\"shipment\");",
+				"// renameTable(database, consignmentTable, \"consignment\");",
+				"// renamePrimaryKeyConstraint(database, consignmentTable, \"shipment\", <key>);",
+				"// movePrimaryKeySupport(database, consignmentTable, \"shipment\", <key>, Types.<type>);",
+				"// renameForeignKey(database, consignmentTable, \"shipment\", new String[] { <column> }, new String[] { <column> }, <destination>, new String[] { <destination column> }, <destination column>);",
+				"// Either way, delete this line, and any method that nothing calls.");
+		assertCompilesButAtGaps(result);
 	}
 
 	/**
@@ -642,6 +807,21 @@ class MigrationTest {
 		assertThat(result.getFindings()).extracting(Finding::getMessage).containsExactly(
 				"src/main/java/com/example/shop/migrations/Shop1.java: its upgrade method calls renameTable, but the migration template src/main/templates/ShopMigration.java doesn't write "
 						+ "$migration.methodLines, which has it.");
+	}
+
+	/**
+	 * A migration that calls none of the methods, though a gap offers a call to
+	 * one, may not need it, so that template will do.
+	 */
+	@Test
+	void takesATemplateThatLeavesOutAMethodThatOnlyAGapOffers() throws Exception {
+		templateWithoutMethods();
+		replaceProductID();
+		MigrationOptions options = options();
+		options.setTemplate("src/main/templates/ShopMigration.java");
+		MigrationResult result = fixture.generator().generateMigrations(options, true);
+		assertThat(result.isWritten()).isTrue();
+		assertThat(read(result)).contains("// renameForeignKey(database, ").doesNotContain(" renameForeignKey(ERXMigrationDatabase ");
 	}
 
 	/**
@@ -1479,9 +1659,9 @@ class MigrationTest {
 
 	/**
 	 * A foreign key's column is dropped while another is added, which may be
-	 * a rename, so the gap says to keep the foreign key, rather than add the
-	 * same from the new column, and to rename its constraint and index, and
-	 * how on PostgreSQL.
+	 * a rename, so the gap offers the calls that rename it and keep the foreign
+	 * key, with its constraint and index, rather than add the same from the new
+	 * column.
 	 */
 	@Test
 	void asksWhetherAForeignKeysColumnDroppedWhileAnotherIsAddedIsRenamed() throws Exception {
@@ -1493,34 +1673,39 @@ class MigrationTest {
 				"// Drop it with SQL, or delete this line if the database has none, or drops it with its column.",
 				"EOGEN_GAP;",
 				"orderLineTable.newIntegerColumn(\"article_id\", ALLOWS_NULL);",
-				"// TODO eogen: Is article_id, a new column in order_line, product_id renamed? Then rename it, with",
-				"// orderLineTable.existingColumnNamed(\"product_id\").renameTo(\"article_id\"), rather than delete it and",
-				"// add article_id, and keep its foreign key, rather than drop it and add the one from article_id.",
-				"// Rename the foreign key's constraint and index too, for which Wonder has no call: on PostgreSQL,",
-				"// with the SQL ALTER TABLE order_line RENAME CONSTRAINT order_line_product_id_id_fk TO",
-				"// order_line_article_id_id_fk and ALTER INDEX order_line_product_id_idx RENAME TO",
-				"// order_line_article_id_idx. Either way, delete this line.",
+				"// TODO eogen: Is article_id, a new column in order_line, product_id renamed? Then replace the lines",
+				"// that add article_id, delete product_id, and drop and add its foreign key with:",
+				"// orderLineTable.existingColumnNamed(\"product_id\").renameTo(\"article_id\");",
+				"// renameForeignKey(database, orderLineTable, \"order_line\", new String[] { \"product_id\" }, new String[] { \"article_id\" }, \"product\", new String[] { \"id\" }, \"id\");",
+				"// Either way, delete this line, and any method that nothing calls.",
 				"EOGEN_GAP;",
 				"orderLineTable.existingColumnNamed(\"product_id\").delete();",
 				"",
 				"orderLineTable.addForeignKey(\"article_id\", \"product\", \"id\");");
 		assertThat(result.getFindings()).extracting(Finding::getObject).containsExactly("foreign key OrderLine.product", "column product_id");
-		assertThat(read(result)).doesNotContain("renameForeignKey(");
+		assertThat(read(result)).contains(" renameForeignKey(ERXMigrationDatabase ", " foreignKeyStatement(ERXMigrationDatabase ", " replaceForeignKeys(ERXMigrationDatabase ",
+				" executeAllOrNone(ERXMigrationDatabase ").doesNotContain(" renameTable(ERXMigrationDatabase ", " primaryKeyEntityGroup(");
 		assertCompilesButAtGaps(result);
+
+		ModelMigration filled = fillIn(result, "newIntegerColumn(\"article_id\"", "existingColumnNamed(\"product_id\").delete()", "addForeignKey(\"article_id\"");
+		FakeDatabase database = orderLines(new FakeDatabase());
+		run(filled, database, POSTGRESQL);
+		assertThat(database.getForeignKeys()).containsExactly("order_line order_line_article_id_id_fk", "order_line order_line_order_id_id_fk");
+		assertThat(database.getIndexes()).containsExactly(entry("order_line_article_id_idx", "order_line"), entry("order_line_order_id_idx", "order_line"));
 	}
 
 	/**
-	 * Of a table in a schema, the index is named with the schema, which the
-	 * constraint is named on, with its table, and the new names are without
-	 * it, as PostgreSQL's rename takes them.
+	 * In a schema, the migration's own method finds the index, so the call only
+	 * needs the table's name with the schema.
 	 */
 	@Test
 	void asksWhetherAForeignKeysColumnDroppedInASchemaWhileAnotherIsAddedIsRenamed() throws Exception {
 		editEarlier(ORDER_LINE, "externalName = \"order_line\";", "externalName = \"shop.order_line\";");
 		edit(ORDER_LINE, "externalName = \"order_line\";", "externalName = \"shop.order_line\";");
 		replaceProductID();
-		assertThat(String.join("\n", upgrade(generate()))).contains("// with the SQL ALTER TABLE shop.order_line RENAME CONSTRAINT order_line_product_id_id_fk TO\n"
-				+ "// order_line_article_id_id_fk and ALTER INDEX shop.order_line_product_id_idx RENAME TO\n// order_line_article_id_idx. Either way, delete this line.");
+		assertThat(upgrade(generate())).containsSubsequence(
+				"// orderLineTable.existingColumnNamed(\"product_id\").renameTo(\"article_id\");",
+				"// renameForeignKey(database, orderLineTable, \"shop.order_line\", new String[] { \"product_id\" }, new String[] { \"article_id\" }, \"product\", new String[] { \"id\" }, \"id\");");
 	}
 
 	/**
@@ -2252,6 +2437,16 @@ class MigrationTest {
 	}
 
 	/**
+	 * Takes an entity that {@link #addModelEntity} added out of the Shop model
+	 * in a folder again.
+	 */
+	private static void removeModelEntity(Path resources, String entity) throws IOException {
+		Path model = resources.resolve("Shop.eomodeld");
+		replace(model.resolve("index.eomodeld"), "        {className = \"com.example.shop." + entity + "\"; name = " + entity + "; }, \n", "");
+		Files.delete(model.resolve(entity + ".plist"));
+	}
+
+	/**
 	 * Gives the Shop model in a folder a list of the tables and columns that it
 	 * keeps.
 	 */
@@ -2385,6 +2580,41 @@ class MigrationTest {
 		String contents = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
 		assertThat(contents).as(file.toString()).containsOnlyOnce(from);
 		Files.write(file, contents.replace(from, to).getBytes(StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * Fills in a migration's gaps for a rename, as their comments say to: takes
+	 * out the lines that go, and puts the calls that a comment offers, without
+	 * their slashes, in place of the first of them.
+	 *
+	 * @param taken what each line that goes contains, one of them
+	 * @return the migration
+	 */
+	private static ModelMigration fillIn(MigrationResult result, String... taken) throws IOException {
+		List<String> filled = new ArrayList<>();
+		List<String> calls = new ArrayList<>();
+		int first = -1;
+		boolean offered = false;
+		for (String line : lines(result)) {
+			String text = line.trim();
+			if (text.startsWith("// ")) {
+				if (text.startsWith("// Either way, ")) {
+					offered = false;
+				} else if (offered) {
+					calls.add("\t\t" + text.substring(3));
+				} else {
+					offered = text.endsWith(":");
+				}
+			} else if (Stream.of(taken).anyMatch(text::contains)) {
+				first = first < 0 ? filled.size() : first;
+			} else if (!text.equals("EOGEN_GAP;")) {
+				filled.add(line);
+			}
+		}
+		assertThat(calls).isNotEmpty();
+		filled.addAll(first, calls);
+		Files.write(created(result).getFile().toPath(), filled, StandardCharsets.UTF_8);
+		return created(result);
 	}
 
 	/**

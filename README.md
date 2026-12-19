@@ -703,17 +703,15 @@ with the code `migration-gap`. There is a gap for:
   dropped while another is created, either of which may be a rename. An
   attribute that keeps its name while its column's changes renames the
   column, and an entity that keeps its name while its table's changes
-  renames the table. The gap for a table says to rename its primary key
-  constraint and support, and its foreign keys' constraints and indexes,
-  too, which Wonder has no call for, and how on PostgreSQL, whose plugin
-  names the constraints and the indexes after the table, and looks for
-  the sequence by the table's name, and whose rename takes a new name
-  without its schema. On H2, the same SQL renames the foreign keys'
-  constraints, which WebObjects' own plugin names as PostgreSQL's does,
-  and which H2 needs to be unique in the schema. The gap for a column of
-  a foreign key says to keep the foreign key, where the model has the
-  same from the new column, and to rename its constraint and index,
-  which PostgreSQL's plugin names after the column, and how;
+  renames the table. Otherwise the gap offers the calls that would
+  rename it, commented out, with the methods above for what is named
+  after it, and says which lines they replace, and the migration has
+  those methods. Where eogen can't tell a name, as of several new
+  tables, or the keys of a table that the earlier model only kept, a
+  call has a placeholder, such as `<new>`, which doesn't compile either.
+  A table that may have moved to another schema needs SQL on PostgreSQL,
+  which the gap gives too. Once the gap is filled in, delete any method
+  that nothing calls;
 * a column whose type changes, whose values may need converting. Where
   eogen has no call for a column, as for a class it doesn't know, or a
   string kept in a `jsonb` or `uuid` column, its type is its external
@@ -843,12 +841,12 @@ it is the `first`, `since`, the earlier version, such as
 argument, `dependencies`, each with its `modelName`, its `version`,
 whether it is `known`, and its `tables`, `dependencyLines`, the body of
 `modelDependencies`, or none, `methodLines`, the methods that `upgrade`
-calls, or none, for the end of the class, and `importLines`, the imports
-that the bodies and the methods need, or with
-`importLines(["com.example.Base"])`, those and others; and `$model`, the
-model. A reference with no value is an error, as it is for the classes,
-and so is a template without `methodLines` for a migration that has
-some, as one that drops or renames a table does.
+calls, or that a gap offers calls to, or none, for the end of the class,
+and `importLines`, the imports that the bodies and the methods need, or
+with `importLines(["com.example.Base"])`, those and others; and
+`$model`, the model. A reference with no value is an error, as it is for
+the classes, and so is a template without `methodLines` for a migration
+whose `upgrade` calls one, as one that drops or renames a table does.
 The command line does the same with `--migration`, `--from`,
 `--sources`, `--package`, `--template`, `--migration-models`, and
 `--check`, which writes nothing, and exits with status 1 if a model with
