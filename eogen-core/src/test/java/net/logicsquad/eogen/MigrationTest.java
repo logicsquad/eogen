@@ -1101,6 +1101,59 @@ class MigrationTest {
 	}
 
 	/**
+	 * On H2, whose migrations get WebObjects' own plugin, a constraint needs a
+	 * name that is unique in its schema, so the constraints of a renamed
+	 * table's foreign keys, which the plugin named after the table, would be
+	 * in the way of a new table's under the old name, with foreign keys from
+	 * the same columns, but no longer are.
+	 */
+	@Test
+	void createsATableWithForeignKeysUnderTheOldNameOfARenamedOneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2("");
+	}
+
+	/**
+	 * The same, of a table that is renamed in its schema.
+	 */
+	@Test
+	void createsATableInASchemaWithForeignKeysUnderTheOldNameOfARenamedOneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
+		createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2("shop.");
+	}
+
+	private void createsATableWithForeignKeysUnderTheOldNameOfARenamedOneAsOnH2(String schema) throws Exception {
+		Path resources = fixture.resolve("src/main/resources");
+		renameProductTag(schema + "product_tag", schema + "product_label");
+		ModelMigration rename = created(generate());
+		editEarlier("Shop.eomodeld/ProductTag.plist", "externalName = \"" + schema + "product_tag\";", "externalName = \"" + schema + "product_label\";");
+		addTagging(resources, "Badge", schema + "product_tag");
+		ModelMigration creation = created(generate());
+		assertThat(creation.getChanges()).containsExactly("Creates " + schema + "product_tag.", "Adds a foreign key from " + schema + "product_tag(product_id) to product(id).",
+				"Adds a foreign key from " + schema + "product_tag(tag_id) to tag(id).");
+
+		FakeDatabase database = productTagsAsOnH2(schema);
+		run(rename, database, NO_PLUGIN);
+		run(creation, database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", schema + "product_label", schema + "product_tag", "tag");
+		assertThat(database.getForeignKeys()).containsExactly(schema + "product_label product_label_product_id_id_FK", schema + "product_label product_label_tag_id_id_FK",
+				schema + "product_tag product_tag_product_id_id_FK", schema + "product_tag product_tag_tag_id_id_FK");
+	}
+
+	/**
+	 * On H2 too, a foreign key's constraint that has the new name already, or
+	 * that is gone, has nothing of the old name to rename, and the rest of
+	 * the migration runs.
+	 */
+	@Test
+	void renamesATableWhoseForeignKeysHaveTheNewNamesAlreadyOrNoneWhereConstraintNamesAreUniqueInTheSchema() throws Exception {
+		edit("Shop.eomodeld/ProductTag.plist", "externalName = \"product_tag\";", "externalName = \"product_label\";");
+		FakeDatabase database = new FakeDatabase().needingConstraintNamesUniqueInTheSchema().endingTheTransactionWithEachStatement().table("product").table("tag")
+				.table("product_tag").foreignKey("product_label_product_id_id_FK", "product_tag");
+		run(created(generate()), database, NO_PLUGIN);
+		assertThat(database.getTables()).containsExactly("product", "product_label", "tag");
+		assertThat(database.getForeignKeys()).containsExactly("product_label product_label_product_id_id_FK");
+	}
+
+	/**
 	 * A column of a foreign key is renamed with its table. Its constraint and
 	 * index get the names that the plugin would give them now, after the new
 	 * names of both, so that a foreign key from a new column with the old name
@@ -1953,6 +2006,21 @@ class MigrationTest {
 		String table = schema + "product_tag";
 		return database.table("product").table("tag").table(table).constraint(table + "_pk", table).foreignKey("product_tag_product_id_id_fk", table)
 				.foreignKey("product_tag_tag_id_id_fk", table).index(table + "_product_id_idx", table).index(table + "_tag_id_idx", table);
+	}
+
+	/**
+	 * Gives a database that needs a constraint's name to be unique in its
+	 * schema, and that ends the transaction with each statement, as H2 does,
+	 * the Shop model's product_tag, in a schema, with the constraints of its
+	 * foreign keys as WebObjects' own plugin, which H2's migrations get, names
+	 * them, and no index for them, and the tables that they reference.
+	 *
+	 * @param schema the schema with a full stop, or empty for none
+	 */
+	private static FakeDatabase productTagsAsOnH2(String schema) {
+		String table = schema + "product_tag";
+		return new FakeDatabase().needingConstraintNamesUniqueInTheSchema().endingTheTransactionWithEachStatement().table("product").table("tag").table(table)
+				.foreignKey("product_tag_product_id_id_FK", table).foreignKey("product_tag_tag_id_id_FK", table);
 	}
 
 	/**

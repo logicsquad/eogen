@@ -33,7 +33,9 @@ import java.util.regex.Pattern;
  * index is renamed, a table's drop takes its indexes and constraints, and a
  * sequence's drop, with {@code CASCADE}, takes the defaults that draw from
  * it. A foreign key's constraint has a name that needs to be unique only on
- * its table, as on PostgreSQL, and goes with its table.
+ * its table, as on PostgreSQL, or,
+ * {@link #needingConstraintNamesUniqueInTheSchema() if asked}, in its
+ * table's schema, as on H2, and goes with its table.
  * <p>
  * A name is in the schema that it is qualified with, and an index's and a
  * named constraint's are in their table's, as on PostgreSQL. A rename takes
@@ -149,6 +151,8 @@ final class FakeDatabase {
 
 	private boolean takesTheSchemaInARename;
 
+	private boolean needsConstraintNamesUniqueInTheSchema;
+
 	/**
 	 * How many transactions have ended.
 	 */
@@ -220,6 +224,16 @@ final class FakeDatabase {
 	 */
 	FakeDatabase takingTheSchemaInARename() {
 		takesTheSchemaInARename = true;
+		return this;
+	}
+
+	/**
+	 * Makes a foreign key's constraint need a name that is unique in its
+	 * table's schema, as H2's does, and not only on its table, as
+	 * PostgreSQL's does.
+	 */
+	FakeDatabase needingConstraintNamesUniqueInTheSchema() {
+		needsConstraintNamesUniqueInTheSchema = true;
 		return this;
 	}
 
@@ -516,13 +530,25 @@ final class FakeDatabase {
 	}
 
 	/**
-	 * Fails if a table has a foreign key's constraint of a name already, given
-	 * as the table, a space and the name, as PostgreSQL does.
+	 * Fails if a foreign key's constraint of a name is there already, given as
+	 * the table, a space and the name: on the table, as PostgreSQL does, or,
+	 * if asked, in the table's schema, as H2 does.
 	 */
 	private void foreignKeyUnused(String foreignKey) throws SQLException {
-		if (foreignKeys.contains(foreignKey)) {
-			int space = foreignKey.indexOf(' ');
-			throw new SQLException("ERROR: constraint \"" + foreignKey.substring(space + 1) + "\" for relation \"" + foreignKey.substring(0, space) + "\" already exists", "42710");
+		int space = foreignKey.indexOf(' ');
+		String table = foreignKey.substring(0, space);
+		String name = foreignKey.substring(space + 1);
+		if (!needsConstraintNamesUniqueInTheSchema) {
+			if (foreignKeys.contains(foreignKey)) {
+				throw new SQLException("ERROR: constraint \"" + name + "\" for relation \"" + table + "\" already exists", "42710");
+			}
+			return;
+		}
+		for (String other : foreignKeys) {
+			int otherSpace = other.indexOf(' ');
+			if (other.substring(otherSpace + 1).equals(name) && schema(other.substring(0, otherSpace)).equals(schema(table))) {
+				throw new SQLException("Constraint \"" + name.toUpperCase(Locale.ROOT) + "\" already exists", "90045");
+			}
 		}
 	}
 
