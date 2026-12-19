@@ -3,6 +3,44 @@
 The format here is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7] - 2026-12-19
+### Added
+- Each release on GitHub has the command-line jar to download, with its
+  signature and its SHA-256 checksum. #47
+
+### Changed
+- Where a table or a column is dropped while another is added, which may
+  be a rename, the gap in the migration offers the calls that would
+  rename it, commented out, with a placeholder for each name that eogen
+  can't tell. #56, #58
+- A migration that drops or renames a table, or renames a foreign key's
+  column, has methods of its own at the end of its class. A project's
+  own migration template needs `$migration.methodLines` there: without
+  it, such a migration is an error, and isn't written. #48, #49, #54,
+  #55
+
+### Fixed
+- A migration that drops a table drops its primary key support too, such
+  as its sequence on PostgreSQL, which Wonder leaves in the way of a new
+  table with the old one's name. #48
+- A migration that renames a table gives its new name to what the
+  database's plugin named after the old one, which Wonder leaves as it
+  was: on PostgreSQL, its sequence, its primary key's constraint, and
+  its foreign keys' constraints and indexes, and on H2 and Derby, its
+  foreign keys' constraints. #49, #52, #53, #55, #56, #57
+- A migration that renames a foreign key's column, at either end, does
+  the same for the foreign key's constraint and index. #55
+- A migration that renames a table in a schema no longer fails on
+  PostgreSQL and Derby, whose rename takes a name without one. A table
+  that moves to another schema has a gap, since that needs SQL on
+  PostgreSQL. #54
+- A migration that renames a table that a foreign key references no
+  longer fails on Derby: it drops the foreign key, renames the table,
+  and adds the foreign key again. #57
+- A change to an attribute's value class alone, such as from
+  `javax.json` to `jakarta.json`, no longer asks for a migration where
+  the column's external type stays the same. #51
+
 ## [0.6] - 2026-10-24
 ### Changed
 - The HTML pages that `doc` writes are frozen: they reproduce WOLips's

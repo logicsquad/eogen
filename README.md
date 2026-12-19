@@ -58,7 +58,7 @@ a model without regenerating its classes:
     <plugin>
       <groupId>net.logicsquad</groupId>
       <artifactId>eogen-maven-plugin</artifactId>
-      <version>0.6</version>
+      <version>0.7</version>
       <executions>
         <execution>
           <goals>
@@ -133,18 +133,22 @@ They take these parameters:
 
 `mvn eogen:generate` works in any project whose POM declares the
 plugin. Elsewhere, use the full name,
-`mvn net.logicsquad:eogen-maven-plugin:0.6:generate`, or add
+`mvn net.logicsquad:eogen-maven-plugin:0.7:generate`, or add
 `net.logicsquad` to the `pluginGroups` in `~/.m2/settings.xml`.
 
 Using the command line
 ----------------------
-`eogen-cli`'s jar contains everything it needs:
+Download `eogen-cli-0.7.jar` from the
+[release's page](https://github.com/logicsquad/eogen/releases/tag/release/0.7),
+which has its signature and SHA-256 checksum too, or from
+[Maven Central](https://repo1.maven.org/maven2/net/logicsquad/eogen-cli/0.7/).
+The jar contains everything it needs:
 
-    java -jar eogen-cli-0.6.jar [options] <file.eogen>...
-    java -jar eogen-cli-0.6.jar [options] --all
-    java -jar eogen-cli-0.6.jar [options] --verify
-    java -jar eogen-cli-0.6.jar [options] --migration
-    java -jar eogen-cli-0.6.jar [options] --doc
+    java -jar eogen-cli-0.7.jar [options] <file.eogen>...
+    java -jar eogen-cli-0.7.jar [options] --all
+    java -jar eogen-cli-0.7.jar [options] --verify
+    java -jar eogen-cli-0.7.jar [options] --migration
+    java -jar eogen-cli-0.7.jar [options] --doc
 
     --project <folder>      The folder that the .eogen files' paths are
                             relative to. Default: the current folder.
@@ -231,7 +235,7 @@ To give it a Maven project's dependencies, run it from the project's
 folder with the classpath that Maven resolves:
 
     mvn dependency:build-classpath -Dmdep.outputFile=cp.txt
-    java -jar eogen-cli-0.6.jar --classpath "$(cat cp.txt)" --all
+    java -jar eogen-cli-0.7.jar --classpath "$(cat cp.txt)" --all
 
 With `--json`, it writes one JSON object to standard output, which a
 script or a coding agent can read instead of the text. `status` is
@@ -337,7 +341,7 @@ eogen that the project uses:
           "source": {
             "source": "github",
             "repo": "logicsquad/eogen",
-            "ref": "release/0.6"
+            "ref": "release/0.7"
           }
         }
       },
@@ -633,17 +637,57 @@ It covers tables created, with their primary keys, and dropped;
 columns added, dropped and renamed, with their types, widths, precision
 and scale, and whether they allow null; the foreign keys of to-one
 relationships, which come once every table they need exists; and
-entity indexes. A table has the columns of every entity that maps it, so
-that a subentity's columns are in its parent's table in single-table
-inheritance, where they allow null, and a partial entity's are in its
-base entity's. A flattened or derived attribute has no column. A
-foreign key comes from a to-one whose joins end at its destination's
-primary key, and not from one that propagates its primary key, whose
-destination has the key back. Column types follow Entity Modeler's own
-migrations, from an attribute's prototype, value class and value type,
-with their mismatches with Wonder's API fixed. As for a migration
-written by hand, the SQL comes from the database's EOF plugin when the
-migration runs.
+entity indexes. A dropped table takes its primary key support with it,
+such as its sequence on PostgreSQL, which Wonder's own drop leaves
+behind, where it is in the way of a new table with the old one's name:
+the migration has a method, `dropPrimaryKeySupport`, which asks the
+database's plugin for the statements, as `setPrimaryKey` did for those
+that made it, and leaves a database with nothing to drop as it is. A
+renamed table takes its primary key's constraint and support, and its
+foreign keys' constraints and indexes, to its new name, which Wonder's
+own rename doesn't, though the plugin may name the constraints and the
+indexes after the table, and looks for the support by the table's name.
+Where the plugin names the constraint after the table, as PostgreSQL's
+does, the migration's `renamePrimaryKeyConstraint` renames it, with
+`ALTER TABLE`'s `RENAME CONSTRAINT`, for which neither Wonder nor the
+plugin has a statement, so that a table made later under the old name
+can have its own. Then `movePrimaryKeySupport` drops the support under
+the old name, and any under the new one, and makes it again with the
+plugin's statements, which on PostgreSQL start the new sequence after
+the table's largest key. WebObjects names a foreign key's constraint
+after the table and the first column at each end, as PostgreSQL's plugin
+does, which also makes an index for the foreign key, named after the
+table and its columns, so `renameForeignKey` renames the constraint and
+the index of each foreign key that the table had, with
+`RENAME CONSTRAINT` and `ALTER INDEX`'s `RENAME TO`, to the names that
+the plugin would give them now, so that a table made later under the old
+name can have foreign keys of its own: on H2, which needs a constraint's
+name to be unique in its schema, the old constraints would be in the
+way, as the old indexes would on PostgreSQL. A renamed column at either
+end of a foreign key gets the same, so that a new column can have the
+old name and a foreign key of its own, on PostgreSQL, which needs a
+constraint's name to be unique on its table, and on H2. Derby needs it
+to be unique in its schema too, but can't rename a constraint, so there
+the foreign key is dropped, and added again under the new name. The
+migration's `renameTable` renames the table itself. A table in a schema
+stays there: Wonder's rename gives the plugin the new name with its
+schema, which MySQL's takes, but PostgreSQL's doesn't, so `renameTable`
+gives it the name without its schema once that fails. Derby doesn't
+rename a table that a foreign key references, so there it drops every
+foreign key that does, another model's included, and adds them again
+after the rename. Derby's plugin has no statement to rename a column,
+though, so a migration that renames one fails there. A table has the
+columns of every entity that maps it, so that a subentity's columns are
+in its parent's table in single-table inheritance, where they allow
+null, and a partial entity's are in its base entity's. A flattened or
+derived attribute has no column. A foreign key comes from a to-one whose
+joins end at its destination's primary key, and not from one that
+propagates its primary key, whose destination has the key back. Column
+types follow Entity Modeler's own migrations, from an attribute's
+prototype, value class and value type, with their mismatches with
+Wonder's API fixed. Apart from those renames, as for a migration written
+by hand, the SQL comes from the database's EOF plugin when the migration
+runs.
 
 Where a model change doesn't say what to do, the migration has a gap: a
 `// TODO eogen:` comment that says what to decide, and `EOGEN_GAP`,
@@ -659,11 +703,28 @@ with the code `migration-gap`. There is a gap for:
   dropped while another is created, either of which may be a rename. An
   attribute that keeps its name while its column's changes renames the
   column, and an entity that keeps its name while its table's changes
-  renames the table;
-* a column whose type changes, whose values may need converting;
+  renames the table. Otherwise the gap offers the calls that would
+  rename it, commented out, with the methods above for what is named
+  after it, and says which lines they replace, and the migration has
+  those methods. Where eogen can't tell a name, as of several new
+  tables, or the keys of a table that the earlier model only kept, a
+  call has a placeholder, such as `<new>`, which doesn't compile either.
+  A table that may have moved to another schema needs SQL on PostgreSQL,
+  which the gap gives too. Once the gap is filled in, delete any method
+  that nothing calls;
+* a column whose type changes, whose values may need converting. Where
+  eogen has no call for a column, as for a class it doesn't know, or a
+  string kept in a `jsonb` or `uuid` column, its type is its external
+  type: a change of its attribute's class alone, such as from
+  `javax.json.JsonObject` to `jakarta.json.JsonObject`, changes nothing,
+  unless either version of the attribute has no external type, when the
+  class is all eogen has to go on;
 * a primary key that changes;
 * a foreign key or an index that goes, since Wonder has no call to drop
   one;
+* a table that moves to another schema, or into or out of one, which
+  Wonder's rename does where the database's rename takes a schema, as
+  MySQL's does, but not on PostgreSQL, where the gap says how;
 * a column that the model keeps, but no longer maps, and that doesn't
   allow null, since a new row has no value for it (see below);
 * the version of another model to depend on, when eogen finds no
@@ -779,10 +840,13 @@ it is the `first`, `since`, the earlier version, such as
 `upgradeLines`, the body of `upgrade`, which uses its `database`
 argument, `dependencies`, each with its `modelName`, its `version`,
 whether it is `known`, and its `tables`, `dependencyLines`, the body of
-`modelDependencies`, or none, and `importLines`, the imports that the
-bodies need, or with `importLines(["com.example.Base"])`, those and
-others; and `$model`, the model. A reference with no value is an error,
-as it is for the classes.
+`modelDependencies`, or none, `methodLines`, the methods that `upgrade`
+calls, or that a gap offers calls to, or none, for the end of the class,
+and `importLines`, the imports that the bodies and the methods need, or
+with `importLines(["com.example.Base"])`, those and others; and
+`$model`, the model. A reference with no value is an error, as it is for
+the classes, and so is a template without `methodLines` for a migration
+whose `upgrade` calls one, as one that drops or renames a table does.
 The command line does the same with `--migration`, `--from`,
 `--sources`, `--package`, `--template`, `--migration-models`, and
 `--check`, which writes nothing, and exits with status 1 if a model with
@@ -1001,7 +1065,7 @@ in a parent POM, rather than copy them into each project's
     <plugin>
       <groupId>net.logicsquad</groupId>
       <artifactId>eogen-maven-plugin</artifactId>
-      <version>0.6</version>
+      <version>0.7</version>
       <dependencies>
         <dependency>
           <groupId>com.example</groupId>

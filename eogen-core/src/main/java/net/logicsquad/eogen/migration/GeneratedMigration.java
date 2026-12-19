@@ -11,9 +11,9 @@ import java.util.TreeSet;
 /**
  * A migration, as its template sees it, as {@code $migration}: its class's
  * name and package, the lines of its {@code upgrade} method, which use its
- * {@code database} argument, an {@code ERXMigrationDatabase}, and the other
- * models that it depends on, with the lines of its {@code modelDependencies}
- * method.
+ * {@code database} argument, an {@code ERXMigrationDatabase}, the lines of the
+ * methods that those call, and the other models that it depends on, with the
+ * lines of its {@code modelDependencies} method.
  */
 public final class GeneratedMigration {
 	/**
@@ -96,6 +96,14 @@ public final class GeneratedMigration {
 
 	private final List<String> upgradeLines;
 
+	private final List<String> methodLines;
+
+	/**
+	 * The names of the methods in {@link #methodLines} that the upgrade lines
+	 * call.
+	 */
+	private final List<String> methods;
+
 	private final Set<String> imports;
 
 	private final List<Dependency> dependencies;
@@ -115,6 +123,8 @@ public final class GeneratedMigration {
 		this.since = since;
 		this.changes = Collections.unmodifiableList(new ArrayList<>(writer.getChanges()));
 		this.upgradeLines = Collections.unmodifiableList(new ArrayList<>(writer.getLines()));
+		this.methodLines = Collections.unmodifiableList(new ArrayList<>(writer.getMethodLines()));
+		this.methods = Collections.unmodifiableList(new ArrayList<>(writer.getMethods()));
 		Set<String> imports = new TreeSet<>(writer.getImports());
 		if (!dependencies.isEmpty()) {
 			imports.add("com.webobjects.foundation.NSArray");
@@ -257,6 +267,47 @@ public final class GeneratedMigration {
 	}
 
 	/**
+	 * Returns the lines of the methods that the {@code upgrade} method's lines
+	 * call, or that a gap in them offers calls to, each indented with a tab,
+	 * after an empty line, for the class's body to end with, or empty. A
+	 * migration that drops a table has
+	 * {@code dropPrimaryKeySupport}, which drops what the table's primary key
+	 * needed, such as its sequence on PostgreSQL, and one that renames a table
+	 * with a primary key has {@code renamePrimaryKeyConstraint}, which renames
+	 * the constraint where the database's plugin names it after the table, and
+	 * {@code movePrimaryKeySupport}, which moves the support to the table's new
+	 * name. One that renames a table with a foreign key, or a column at either
+	 * end of one, has {@code renameForeignKey}, which renames the foreign key's
+	 * constraint and the index that the plugin made for it, where it names them
+	 * after the table and the columns. One that renames a table, and keeps it
+	 * in its schema, has {@code renameTable}, which gives the plugin the new
+	 * name without its schema where the database's rename doesn't take one, as
+	 * PostgreSQL's doesn't, and drops the foreign keys that reference the
+	 * table, and adds them again, where the database needs that, as Derby
+	 * does. One with a gap for what may be such a rename has the same. Each
+	 * comes with the methods that it calls.
+	 *
+	 * @return lines
+	 */
+	public List<String> getMethodLines() {
+		return methodLines;
+	}
+
+	/**
+	 * Returns the name of a method that the {@code upgrade} method's lines call
+	 * and a rendered migration doesn't declare, as when its template leaves
+	 * {@link #getMethodLines()} out, or null.
+	 */
+	String missingMethod(String content) {
+		for (String method : methods) {
+			if (!content.contains(" " + method + "(ERXMigrationDatabase ")) {
+				return method;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Returns the other models whose tables it needs, by name, each with the
 	 * version that it depends on, or empty.
 	 *
@@ -295,7 +346,8 @@ public final class GeneratedMigration {
 
 	/**
 	 * Returns the import statements that the {@code upgrade} method needs,
-	 * sorted, with an empty line between top-level packages.
+	 * with the methods that it calls, sorted, with an empty line between
+	 * top-level packages.
 	 *
 	 * @return lines
 	 */
@@ -304,9 +356,9 @@ public final class GeneratedMigration {
 	}
 
 	/**
-	 * Returns the import statements that the {@code upgrade} method needs, and
-	 * those of other classes that a template uses, sorted, with an empty line
-	 * between top-level packages.
+	 * Returns the import statements that the {@code upgrade} method needs,
+	 * with the methods that it calls, and those of other classes that a
+	 * template uses, sorted, with an empty line between top-level packages.
 	 *
 	 * @param more the other classes' names
 	 * @return lines

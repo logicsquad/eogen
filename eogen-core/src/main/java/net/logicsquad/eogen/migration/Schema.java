@@ -204,14 +204,19 @@ final class Schema {
 
 		/**
 		 * Returns whether another column is made by the same call, with the same
-		 * arguments, apart from whether it allows null.
+		 * arguments, apart from whether it allows null. Two columns with no call
+		 * are the same when their external types are, whatever their attributes'
+		 * classes: the external type says what the column is, and the class only
+		 * how the application reads it. Only when neither has an external type
+		 * do the classes, all that eogen has then, have to be the same.
 		 */
 		boolean sameType(Column other) {
 			if (type != other.type) {
 				return false;
 			}
 			if (type == null) {
-				return Objects.equals(className, other.className) && key(externalType).equals(key(other.externalType));
+				String external = key(externalType).trim();
+				return external.equals(key(other.externalType).trim()) && (!external.isEmpty() || Objects.equals(className, other.className));
 			}
 			switch (type.getArguments()) {
 			case WIDTH:
