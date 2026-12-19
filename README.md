@@ -58,7 +58,7 @@ a model without regenerating its classes:
     <plugin>
       <groupId>net.logicsquad</groupId>
       <artifactId>eogen-maven-plugin</artifactId>
-      <version>0.6</version>
+      <version>0.7</version>
       <executions>
         <execution>
           <goals>
@@ -133,22 +133,22 @@ They take these parameters:
 
 `mvn eogen:generate` works in any project whose POM declares the
 plugin. Elsewhere, use the full name,
-`mvn net.logicsquad:eogen-maven-plugin:0.6:generate`, or add
+`mvn net.logicsquad:eogen-maven-plugin:0.7:generate`, or add
 `net.logicsquad` to the `pluginGroups` in `~/.m2/settings.xml`.
 
 Using the command line
 ----------------------
-Download `eogen-cli-0.6.jar` from the
-[release's page](https://github.com/logicsquad/eogen/releases/tag/release/0.6),
+Download `eogen-cli-0.7.jar` from the
+[release's page](https://github.com/logicsquad/eogen/releases/tag/release/0.7),
 which has its signature and SHA-256 checksum too, or from
-[Maven Central](https://repo1.maven.org/maven2/net/logicsquad/eogen-cli/0.6/).
+[Maven Central](https://repo1.maven.org/maven2/net/logicsquad/eogen-cli/0.7/).
 The jar contains everything it needs:
 
-    java -jar eogen-cli-0.6.jar [options] <file.eogen>...
-    java -jar eogen-cli-0.6.jar [options] --all
-    java -jar eogen-cli-0.6.jar [options] --verify
-    java -jar eogen-cli-0.6.jar [options] --migration
-    java -jar eogen-cli-0.6.jar [options] --doc
+    java -jar eogen-cli-0.7.jar [options] <file.eogen>...
+    java -jar eogen-cli-0.7.jar [options] --all
+    java -jar eogen-cli-0.7.jar [options] --verify
+    java -jar eogen-cli-0.7.jar [options] --migration
+    java -jar eogen-cli-0.7.jar [options] --doc
 
     --project <folder>      The folder that the .eogen files' paths are
                             relative to. Default: the current folder.
@@ -235,7 +235,7 @@ To give it a Maven project's dependencies, run it from the project's
 folder with the classpath that Maven resolves:
 
     mvn dependency:build-classpath -Dmdep.outputFile=cp.txt
-    java -jar eogen-cli-0.6.jar --classpath "$(cat cp.txt)" --all
+    java -jar eogen-cli-0.7.jar --classpath "$(cat cp.txt)" --all
 
 With `--json`, it writes one JSON object to standard output, which a
 script or a coding agent can read instead of the text. `status` is
@@ -341,7 +341,7 @@ eogen that the project uses:
           "source": {
             "source": "github",
             "repo": "logicsquad/eogen",
-            "ref": "release/0.6"
+            "ref": "release/0.7"
           }
         }
       },
@@ -1065,7 +1065,7 @@ in a parent POM, rather than copy them into each project's
     <plugin>
       <groupId>net.logicsquad</groupId>
       <artifactId>eogen-maven-plugin</artifactId>
-      <version>0.6</version>
+      <version>0.7</version>
       <dependencies>
         <dependency>
           <groupId>com.example</groupId>
