@@ -1268,12 +1268,15 @@ final class MigrationWriter {
 	 * Returns what a dropped table's rename by hand would also rename, which
 	 * Wonder renames the table without, as a sentence after a space, or empty:
 	 * the database's plugin may name the primary key's constraint, and the
-	 * indexes of the foreign keys, after the table, and look for the primary
-	 * key's support by the table's name. Of a table that the earlier version
-	 * only kept, eogen knows no more than its name, so it names them as
-	 * PostgreSQL's plugin would for a primary key of a number. They are in the
-	 * table's schema, which takes its constraint and indexes with it, but not
-	 * its sequence, if it moves to another.
+	 * constraints and indexes of the foreign keys, after the table, and look
+	 * for the primary key's support by the table's name. Of a table that the
+	 * earlier version only kept, eogen knows no more than its name, so it
+	 * names them as PostgreSQL's plugin would for a primary key of a number.
+	 * They are in the table's schema, which takes its constraints and indexes
+	 * with it, but not its sequence, if it moves to another. On H2, the same
+	 * SQL renames the constraints of the foreign keys, which WebObjects' own
+	 * plugin names as PostgreSQL's does, and which H2 needs to be unique in
+	 * the schema.
 	 *
 	 * @param table the table, as the earlier version has it
 	 * @param byName whether the earlier version only kept it
@@ -1287,16 +1290,22 @@ final class MigrationWriter {
 		if (primaryKey) {
 			statements.add("ALTER TABLE " + renameTo + " RENAME CONSTRAINT " + constraint(table.getName()) + " TO " + constraint(renameTo));
 		}
-		Set<String> indexes = new LinkedHashSet<>();
+		Set<String> foreignKeys = new LinkedHashSet<>();
 		if (byName) {
+			List<String> source = Collections.singletonList("<source>");
+			List<String> destination = Collections.singletonList("<destination>");
+			foreignKeys.add("ALTER TABLE " + renameTo + " RENAME CONSTRAINT " + foreignKeyConstraint(table.getName(), source, destination) + " TO "
+					+ foreignKeyConstraint(renameTo, source, destination));
 			List<String> columns = Collections.singletonList("<columns>");
-			indexes.add("ALTER INDEX " + inSchema + index(table.getName(), columns) + " RENAME TO " + index(renameTo, columns));
+			foreignKeys.add("ALTER INDEX " + inSchema + index(table.getName(), columns) + " RENAME TO " + index(renameTo, columns));
 		} else {
 			for (ForeignKey foreignKey : table.getForeignKeys()) {
-				indexes.add("ALTER INDEX " + inSchema + index(table.getName(), foreignKey.getSourceColumns()) + " RENAME TO " + index(renameTo, foreignKey.getSourceColumns()));
+				foreignKeys.add("ALTER TABLE " + renameTo + " RENAME CONSTRAINT " + foreignKeyConstraint(table.getName(), foreignKey.getSourceColumns(), foreignKey.getDestinationColumns())
+						+ " TO " + foreignKeyConstraint(renameTo, foreignKey.getSourceColumns(), foreignKey.getDestinationColumns()));
+				foreignKeys.add("ALTER INDEX " + inSchema + index(table.getName(), foreignKey.getSourceColumns()) + " RENAME TO " + index(renameTo, foreignKey.getSourceColumns()));
 			}
 		}
-		statements.addAll(indexes);
+		statements.addAll(foreignKeys);
 		boolean support = byName || hasSequence(table);
 		if (support) {
 			List<String> sequence = moveByHand("SEQUENCE", sequence(table.getName()), sequence(renameTo), schema);
@@ -1307,9 +1316,16 @@ final class MigrationWriter {
 			return "";
 		}
 		String constraint = primaryKey ? (support ? "its primary key constraint and support" : "its primary key constraint") : null;
-		String index = byName ? "the index of each of its foreign keys" : indexes.isEmpty() ? null : indexes.size() == 1 ? "its foreign key's index" : "its foreign keys' indexes";
-		String renames = constraint == null ? index : index == null ? constraint : support ? constraint + ", and " + index + "," : constraint + " and " + index;
-		return " Rename " + renames + " too, for which Wonder has no call: on PostgreSQL, with the SQL " + series(statements) + ".";
+		String keys = byName ? "the constraint and index of each of its foreign keys"
+				: foreignKeys.isEmpty() ? null : table.getForeignKeys().size() == 1 ? "its foreign key's constraint and index" : "its foreign keys' constraints and indexes";
+		String renames = constraint == null ? keys : keys == null ? constraint : constraint + ", and " + keys + ",";
+		// H2's migrations get WebObjects' own plugin, which names a foreign
+		// key's constraint as PostgreSQL's does, but leaves the primary key's
+		// unnamed, and makes no index.
+		String renamed = !byName && table.getForeignKeys().size() == 1 ? "foreign key's constraint" : "foreign keys' constraints";
+		String h2 = keys == null ? ""
+				: " On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the " + renamed + ", so that a new table under the old name can have its own.";
+		return " Rename " + renames + " too, for which Wonder has no call: on PostgreSQL, with the SQL " + series(statements) + "." + h2;
 	}
 
 	/**

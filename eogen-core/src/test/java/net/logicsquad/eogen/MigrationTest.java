@@ -485,9 +485,11 @@ class MigrationTest {
 
 	/**
 	 * Wonder renames the table alone, but PostgreSQL's plugin names the primary
-	 * key constraint, and the index of the foreign key, after the table, and
-	 * looks for the sequence by the table's name, and makes another if it
-	 * finds none.
+	 * key constraint, and the constraint and index of the foreign key, after
+	 * the table, and looks for the sequence by the table's name, and makes
+	 * another if it finds none. WebObjects' own, which H2's migrations get,
+	 * names the foreign key's constraint after the table too, which H2 needs
+	 * to be unique in the schema.
 	 */
 	@Test
 	void asksWhetherATableDroppedWhileAnotherIsCreatedIsRenamed() throws Exception {
@@ -503,10 +505,13 @@ class MigrationTest {
 				"// TODO eogen: Is consignment, a new table, shipment renamed? Then rename it, with",
 				"// database.existingTableNamed(\"shipment\").renameTo(\"consignment\"), and change its columns, rather",
 				"// than drop it and create consignment. Rename its primary key constraint and support, and its foreign",
-				"// key's index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment",
-				"// RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER INDEX shipment_order_id_idx RENAME TO",
-				"// consignment_order_id_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the",
-				"// column's default follows. Either way, delete this line.",
+				"// key's constraint and index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER",
+				"// TABLE consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE consignment RENAME",
+				"// CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX shipment_order_id_idx",
+				"// RENAME TO consignment_order_id_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which",
+				"// the column's default follows. On H2, which needs a constraint's name to be unique in its schema,",
+				"// the same SQL renames the foreign key's constraint, so that a new table under the old name can have",
+				"// its own. Either way, delete this line.",
 				"EOGEN_GAP;",
 				"ERXMigrationTable shipmentTable = database.existingTableNamed(\"shipment\");",
 				"shipmentTable.drop();",
@@ -529,10 +534,10 @@ class MigrationTest {
 	}
 
 	/**
-	 * In a schema, the SQL that renames the table, its index and its sequence
-	 * by hand on PostgreSQL gives each new name without the schema, as
-	 * PostgreSQL takes it, and the index's old name with it, since the search
-	 * path may not name the schema.
+	 * In a schema, the SQL that renames the table, its constraints, its index
+	 * and its sequence by hand on PostgreSQL gives each new name without the
+	 * schema, as PostgreSQL takes it, and the index's old name with it, since
+	 * the search path may not name the schema.
 	 */
 	@Test
 	void asksWhetherATableDroppedInASchemaWhileAnotherIsCreatedThereIsRenamed() throws Exception {
@@ -542,9 +547,11 @@ class MigrationTest {
 		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("Is shop.consignment, a new table, shop.shipment renamed? Then rename it, with "
 				+ "database.existingTableNamed(\"shop.shipment\").renameTo(\"shop.consignment\"), or on PostgreSQL, whose rename takes a name without a schema, with the SQL "
 				+ "ALTER TABLE shop.shipment RENAME TO consignment, and change its columns, rather than drop it and create shop.consignment. Rename its primary key constraint "
-				+ "and support, and its foreign key's index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE shop.consignment RENAME CONSTRAINT "
-				+ "shipment_pk TO consignment_pk, ALTER INDEX shop.shipment_order_id_idx RENAME TO consignment_order_id_idx and ALTER SEQUENCE shop.shipment_seq RENAME TO "
-				+ "consignment_seq, which the column's default follows. Either way, delete this line.");
+				+ "and support, and its foreign key's constraint and index, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE shop.consignment RENAME "
+				+ "CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE shop.consignment RENAME CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX "
+				+ "shop.shipment_order_id_idx RENAME TO consignment_order_id_idx and ALTER SEQUENCE shop.shipment_seq RENAME TO consignment_seq, which the column's default "
+				+ "follows. "
+				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign key's constraint, so that a new table under the old name can have its own. Either way, delete this line.");
 	}
 
 	/**
@@ -558,38 +565,45 @@ class MigrationTest {
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "\"stock.consignment\"");
 		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("renameTo(\"stock.consignment\"), or on PostgreSQL, whose rename takes a name "
 				+ "without a schema, with the SQL ALTER TABLE shop.shipment SET SCHEMA stock and ALTER TABLE stock.shipment RENAME TO consignment, and change its columns, "
-				+ "rather than drop it and create stock.consignment. Rename its primary key constraint and support, and its foreign key's index, too, for which Wonder has no "
-				+ "call: on PostgreSQL, with the SQL ALTER TABLE stock.consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER INDEX stock.shipment_order_id_idx "
-				+ "RENAME TO consignment_order_id_idx, ALTER SEQUENCE shop.shipment_seq SET SCHEMA stock and ALTER SEQUENCE stock.shipment_seq RENAME TO consignment_seq, "
-				+ "which the column's default follows. Either way, delete this line.");
+				+ "rather than drop it and create stock.consignment. Rename its primary key constraint and support, and its foreign key's constraint and index, too, for which "
+				+ "Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE stock.consignment RENAME CONSTRAINT shipment_pk TO consignment_pk, ALTER TABLE stock.consignment "
+				+ "RENAME CONSTRAINT shipment_order_id_id_fk TO consignment_order_id_id_fk, ALTER INDEX stock.shipment_order_id_idx RENAME TO consignment_order_id_idx, ALTER "
+				+ "SEQUENCE shop.shipment_seq SET SCHEMA stock and ALTER SEQUENCE stock.shipment_seq RENAME TO consignment_seq, which the column's default follows. "
+				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign key's constraint, so that a new table under the old name can have its own. Either way, "
+				+ "delete this line.");
 	}
 	/**
-	 * The plugin names the indexes of a join table's foreign keys after the
-	 * table too.
+	 * The plugin names the constraints and indexes of a join table's foreign
+	 * keys after the table too.
 	 */
 	@Test
-	void asksWhetherAJoinTableIsRenamedWithTheIndexesOfItsForeignKeys() throws Exception {
+	void asksWhetherAJoinTableIsRenamedWithTheConstraintsAndIndexesOfItsForeignKeys() throws Exception {
 		addTagging(earlier, "Labelling", "labelling");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
-		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint and its foreign keys' "
-				+ "indexes too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT labelling_pk TO consignment_pk, ALTER INDEX "
-				+ "labelling_product_id_idx RENAME TO consignment_product_id_idx and ALTER INDEX labelling_tag_id_idx RENAME TO consignment_tag_id_idx. Either way, delete this line.");
+		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint, and its foreign keys' "
+				+ "constraints and indexes, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT labelling_pk TO consignment_pk, "
+				+ "ALTER TABLE consignment RENAME CONSTRAINT labelling_product_id_id_fk TO consignment_product_id_id_fk, ALTER INDEX labelling_product_id_idx RENAME TO "
+				+ "consignment_product_id_idx, ALTER TABLE consignment RENAME CONSTRAINT labelling_tag_id_id_fk TO consignment_tag_id_id_fk and ALTER INDEX labelling_tag_id_idx "
+				+ "RENAME TO consignment_tag_id_idx. "
+				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign keys' constraints, so that a new table under the old name can have its own. Either way, delete this line.");
 	}
 
 	/**
 	 * Of a table that the earlier version only kept, eogen knows no more than
 	 * its name, so the gap names what PostgreSQL's plugin would have named
-	 * after the table, the indexes of its foreign keys among them, if it has
-	 * any.
+	 * after the table, the constraints and indexes of its foreign keys among
+	 * them, if it has any.
 	 */
 	@Test
 	void asksWhetherAKeptTableIsRenamedWithWhatThePluginNamesAfterIt() throws Exception {
 		keep(earlier, "shipment");
 		addModelEntity(fixture.resolve("src/main/resources"), "Consignment", "consignment");
 		assertThat(String.join(" ", upgrade(generate())).replace(" // ", " ")).contains("rather than drop it and create consignment. Rename its primary key constraint and support, and the "
-				+ "index of each of its foreign keys, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT shipment_pk TO "
-				+ "consignment_pk, ALTER INDEX shipment_<columns>_idx RENAME TO consignment_<columns>_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the "
-				+ "column's default follows. Either way, delete this line.");
+				+ "constraint and index of each of its foreign keys, too, for which Wonder has no call: on PostgreSQL, with the SQL ALTER TABLE consignment RENAME CONSTRAINT "
+				+ "shipment_pk TO consignment_pk, ALTER TABLE consignment RENAME CONSTRAINT shipment_<source>_<destination>_fk TO consignment_<source>_<destination>_fk, ALTER "
+				+ "INDEX shipment_<columns>_idx RENAME TO consignment_<columns>_idx and ALTER SEQUENCE shipment_seq RENAME TO consignment_seq, which the column's default "
+				+ "follows. "
+				+ "On H2, which needs a constraint's name to be unique in its schema, the same SQL renames the foreign keys' constraints, so that a new table under the old name can have its own. Either way, delete this line.");
 	}
 
 	/**

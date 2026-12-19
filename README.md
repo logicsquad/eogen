@@ -660,24 +660,27 @@ does, which also makes an index for the foreign key, named after the
 table and its columns, so `renameForeignKey` renames the constraint and
 the index of each foreign key that the table had, with
 `RENAME CONSTRAINT` and `ALTER INDEX`'s `RENAME TO`, to the names that
-the plugin would give them now. A renamed column at either end of a
-foreign key gets the same, so that a new column can have the old name
-and a foreign key of its own, on PostgreSQL, which needs a constraint's
-name to be unique on its table, and on H2, which needs it unique in its
-schema. A table in a schema stays there: Wonder's rename gives the
-plugin the new name with its schema, which MySQL's takes, but
-PostgreSQL's doesn't, so the migration's `renameTable` gives it the name
-without its schema once that fails. A table has the columns of every
-entity that maps it, so that a subentity's columns are in its parent's
-table in single-table inheritance, where they allow null, and a partial
-entity's are in its base entity's. A flattened or derived attribute has
-no column. A foreign key comes from a to-one whose joins end at its
-destination's primary key, and not from one that propagates its primary
-key, whose destination has the key back. Column types follow Entity
-Modeler's own migrations, from an attribute's prototype, value class and
-value type, with their mismatches with Wonder's API fixed. Apart from
-those renames, as for a migration written by hand, the SQL comes from
-the database's EOF plugin when the migration runs.
+the plugin would give them now, so that a table made later under the old
+name can have foreign keys of its own: on H2, which needs a constraint's
+name to be unique in its schema, the old constraints would be in the
+way, as the old indexes would on PostgreSQL. A renamed column at either
+end of a foreign key gets the same, so that a new column can have the
+old name and a foreign key of its own, on PostgreSQL, which needs a
+constraint's name to be unique on its table, and on H2. A table in a
+schema stays there: Wonder's rename gives the plugin the new name with
+its schema, which MySQL's takes, but PostgreSQL's doesn't, so the
+migration's `renameTable` gives it the name without its schema once that
+fails. A table has the columns of every entity that maps it, so that a
+subentity's columns are in its parent's table in single-table
+inheritance, where they allow null, and a partial entity's are in its
+base entity's. A flattened or derived attribute has no column. A foreign
+key comes from a to-one whose joins end at its destination's primary
+key, and not from one that propagates its primary key, whose destination
+has the key back. Column types follow Entity Modeler's own migrations,
+from an attribute's prototype, value class and value type, with their
+mismatches with Wonder's API fixed. Apart from those renames, as for a
+migration written by hand, the SQL comes from the database's EOF plugin
+when the migration runs.
 
 Where a model change doesn't say what to do, the migration has a gap: a
 `// TODO eogen:` comment that says what to decide, and `EOGEN_GAP`,
@@ -694,14 +697,16 @@ with the code `migration-gap`. There is a gap for:
   attribute that keeps its name while its column's changes renames the
   column, and an entity that keeps its name while its table's changes
   renames the table. The gap for a table says to rename its primary key
-  constraint and support, and its foreign keys' indexes, too, which
-  Wonder has no call for, and how on PostgreSQL, whose plugin names the
-  constraint and the indexes after the table, and looks for the sequence
-  by the table's name, and whose rename takes a new name without its
-  schema. The gap for a column of a foreign key says to keep the foreign
-  key, where the model has the same from the new column, and to rename
-  its constraint and index, which PostgreSQL's plugin names after the
-  column, and how;
+  constraint and support, and its foreign keys' constraints and indexes,
+  too, which Wonder has no call for, and how on PostgreSQL, whose plugin
+  names the constraints and the indexes after the table, and looks for
+  the sequence by the table's name, and whose rename takes a new name
+  without its schema. On H2, the same SQL renames the foreign keys'
+  constraints, which WebObjects' own plugin names as PostgreSQL's does,
+  and which H2 needs to be unique in the schema. The gap for a column of
+  a foreign key says to keep the foreign key, where the model has the
+  same from the new column, and to rename its constraint and index,
+  which PostgreSQL's plugin names after the column, and how;
 * a column whose type changes, whose values may need converting. Where
   eogen has no call for a column, as for a class it doesn't know, or a
   string kept in a `jsonb` or `uuid` column, its type is its external
